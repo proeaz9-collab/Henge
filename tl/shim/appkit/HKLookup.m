@@ -34,8 +34,14 @@ static const char *const g_renamed[][2] = {
 static void *own_symbol(const char *symbol) {
     for (size_t i = 0; i < sizeof g_renamed / sizeof *g_renamed; i++)
         if (!strcmp(symbol, g_renamed[i][0])) symbol = g_renamed[i][1];
-    for (int i = 0; i < hk_nsymbols; i++)
-        if (!strcmp(hk_symbols[i].name, symbol)) return hk_symbols[i].address;
+    int lo = 0, hi = hk_nsymbols;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        int order = strcmp(symbol, hk_symbols[mid].name);
+        if (order == 0) return hk_symbols[mid].address;
+        if (order < 0) hi = mid;
+        else lo = mid + 1;
+    }
     return NULL;
 }
 

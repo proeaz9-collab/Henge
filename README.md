@@ -60,6 +60,9 @@ Then a Henge folder in the Mac's home folder is the same folder as Files › Hen
 - iPadOS keeps some keyboard shortcuts for itself, such as Command-Tab.
 - It's emulation, so it runs slower than a real Mac.
 
+The experimental **Mac Apps** mode can run OpenGL apps directly through OpenGL ES on iOS. It supports vertex array
+objects, instanced drawing and the GLSL 1.50 syntax shared with GLSL ES 3.00.
+
 ## Screenshots
 
 <table>
@@ -91,6 +94,9 @@ ios/scripts/package_ipa.sh
 That produces `~/Desktop/Henge.ipa`, and `package_ipa.sh --trollstore` writes `Henge.tipa`.
 
 `make` builds the engine for the Mac, `build/hengevm`, and `make test` runs its tests.
+
+On Apple Silicon, `make -C tl test-opengl` checks OpenGL library loading, instanced drawing and pixel output through
+the Mac Apps loader.
 
 ## Licence
 

@@ -1615,6 +1615,10 @@ int tl_ns_of_address(const void *addr) { return ns_of(addr); }
 static char g_opengl_handle;
 static const char *const g_opengl_name = "/System/Library/Frameworks/OpenGL.framework/Versions/A/OpenGL";
 
+static int is_libgl_name(const char *path) {
+    return !strcmp(path, "libGL.dylib") || !strcmp(path, "/usr/lib/libGL.dylib");
+}
+
 static TlImage *as_image(void *handle) {
     int n = g_norder;
     for (int i = 0; i < n; i++)
@@ -1678,7 +1682,7 @@ static void *rt_dlopen(const char *path, int mode) {
     }
     char buf[PATH_MAX];
     const char *host_path = g_host->map_install_name ? g_host->map_install_name(path, buf, sizeof buf) : path;
-    if (!host_path && strstr(path, "/OpenGL.framework/") && g_host->shim_lookup) {
+    if (!host_path && g_host->shim_lookup && (strstr(path, "/OpenGL.framework/") || is_libgl_name(path))) {
         /* OpenGL opened by path (SDL loads libGL.dylib, GLFW the framework): the host has none, Henge's AppKit
            provides its functions; dlsym on this handle finds them there. */
         if (g_host->verbose) tl_log("dlopen %s: Henge's OpenGL", path);
@@ -3177,6 +3181,7 @@ static const char *const g_mac_only[] = {
 
 const char *tl_ios_map_install_name(const char *name, char *buf, size_t len) {
     if (!strncmp(name, "/System/iOSSupport/", 19)) name += 18; /* keep the leading '/' of /System/Library/... */
+    if (is_libgl_name(name)) return NULL; /* Mac apps get these symbols from Henge's OpenGL shim. */
     const char *fw = strstr(name, "/System/Library/Frameworks/");
     if (fw == name || !strncmp(name, "/System/Library/PrivateFrameworks/", 34)) {
         /* .../X.framework/Versions/A/X -> .../X.framework/X */

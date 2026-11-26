@@ -91,8 +91,14 @@ test-apps: all apps
 	  if echo "$$out" | grep -q '^PASS HelloAppKit' && echo "$$out" | grep -q 'was never loaded'; then echo "ok   HelloAppKit on the toy AppKit, no real AppKit: $$(echo "$$out" | grep '^window')"; \
 	  else echo "FAIL HelloAppKit on the toy AppKit"; echo "$$out" | sed 's/^/  /'; fi
 
-$(B)/map_names: tests/map_names.c loader/tl_loader.c loader/tl_tlv.S loader/tl_stubs.m loader/tl_loader.h | $(B)
-	$(CC) $(CFLAGS) -fobjc-arc tests/map_names.c loader/tl_loader.c loader/tl_tlv.S loader/tl_stubs.m -framework Foundation -o $@
+$(B)/map_names: tests/map_names.c $(LOADER) loader/tl_loader.h | $(B)
+	$(CC) $(CFLAGS) -fobjc-arc tests/map_names.c $(LOADER) -framework Foundation -o $@
+
+$(B)/opengl: tests/opengl.c | $(B)
+	$(CC) $(CFLAGS) $(GUEST) -DGL_SILENCE_DEPRECATION $< -o $@
+
+test-opengl: $(B)/tlios $(B)/opengl
+	$(B)/tlios -deny /dev/null $(B)/opengl
 
 test: all $(B)/map_names
 	@$(B)/map_names | sed 's/^PASS/ok  /'
@@ -112,4 +118,4 @@ ios-lib: | $(B)
 clean:
 	rm -rf $(B)
 
-.PHONY: all test clean apps test-apps test-dmg ios-lib
+.PHONY: all test clean apps test-apps test-dmg test-opengl ios-lib

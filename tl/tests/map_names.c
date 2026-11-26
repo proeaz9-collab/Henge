@@ -20,6 +20,9 @@ int main(void) {
     ok &= check("/usr/lib/libSystem.B.dylib", "/usr/lib/libSystem.B.dylib");
     ok &= check("/usr/lib/swift/libswiftCore.dylib", "/usr/lib/swift/libswiftCore.dylib");
     ok &= check("/System/Library/PrivateFrameworks/SkyLight.framework/Versions/A/SkyLight", "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight");
+    ok &= check("libGL.dylib", NULL);
+    ok &= check("/usr/lib/libGL.dylib", NULL);
+    ok &= check("/System/Library/Frameworks/OpenGL.framework/Versions/A/Libraries/libGL.dylib", NULL);
     printf("%s map_names\n", ok ? "PASS" : "FAIL");
     return !ok;
 }

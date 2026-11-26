@@ -4,7 +4,7 @@
    - iOS: an EAGLContext (OpenGL ES 3). Desktop calls ES lacks are translated (glClearDepth, glMapBuffer, the APPLE
      vertex array objects, legacy texture and renderbuffer formats, desktop GLSL without default precision) or kept
      as state only (glAlphaFunc and the fixed-function enables).
-   - Mac (the test runner tlios): the Mac's own OpenGL (a legacy 2.1 CGL context), loaded at run time, so the program
+   - Mac (the test runner tlios): the Mac's own OpenGL (a legacy or core CGL context), loaded at run time, so the program
      itself never links OpenGL.framework (its imports are refused as on iOS) but its calls take the same path.
 
    Either way the program's "default framebuffer" (framebuffer 0) is a framebuffer object of the context's
@@ -19,6 +19,7 @@
 #import "HKShim.h"
 #import <objc/message.h>
 #import <objc/runtime.h>
+#include <ctype.h>
 #include <dlfcn.h>
 #include <mach-o/dyld.h>
 #include <pthread.h>
@@ -47,7 +48,7 @@ typedef intptr_t GLsizeiptr;
 typedef uint8_t GLubyte;
 
 enum {
-    GL_NO_ERROR = 0, GL_INVALID_ENUM = 0x0500,
+    GL_NO_ERROR = 0, GL_INVALID_ENUM = 0x0500, GL_INVALID_OPERATION = 0x0502,
     GL_POINT_SMOOTH = 0x0B10, GL_LINE_SMOOTH = 0x0B20, GL_LINE_STIPPLE = 0x0B24, GL_POLYGON_SMOOTH = 0x0B41,
     GL_LIGHTING = 0x0B50, GL_COLOR_MATERIAL = 0x0B57, GL_FOG = 0x0B60, GL_NORMALIZE = 0x0BA1, GL_ALPHA_TEST = 0x0BC0,
     GL_ALPHA_TEST_FUNC = 0x0BC1, GL_ALPHA_TEST_REF = 0x0BC2, GL_COLOR_LOGIC_OP = 0x0BF2, GL_TEXTURE_1D = 0x0DE0,
@@ -200,7 +201,6 @@ static int g_log;
     X(GLenum, CheckFramebufferStatus, (GLenum a), (a)) \
     X(GLuint, CreateProgram, (void), ()) \
     X(GLuint, CreateShader, (GLenum a), (a)) \
-    X(GLenum, GetError, (void), ()) \
     X(GLint, GetAttribLocation, (GLuint a, const GLchar *b), (a, b)) \
     X(GLint, GetUniformLocation, (GLuint a, const GLchar *b), (a, b)) \
     X(GLboolean, IsBuffer, (GLuint a), (a)) \
@@ -209,6 +209,25 @@ static int g_log;
     X(GLboolean, IsRenderbuffer, (GLuint a), (a)) \
     X(GLboolean, IsShader, (GLuint a), (a)) \
     X(GLboolean, IsTexture, (GLuint a), (a))
+
+#define HK_GL_INSTANCING(X) \
+    X(DrawArraysInstanced, (GLenum mode, GLint first, GLsizei count, GLsizei instances), (mode, first, count, instances)) \
+    X(DrawElementsInstanced, (GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instances), \
+        (mode, count, type, indices, instances)) \
+    X(VertexAttribDivisor, (GLuint index, GLuint divisor), (index, divisor))
+
+/* Core contexts and legacy contexts use different host entry points for the same guest calls. */
+typedef struct {
+    void (*GenVertexArrays)(GLsizei, GLuint *);
+    void (*BindVertexArray)(GLuint);
+    void (*DeleteVertexArrays)(GLsizei, const GLuint *);
+    GLboolean (*IsVertexArray)(GLuint);
+#define X(n, p, a) void (*n) p;
+    HK_GL_INSTANCING(X)
+#undef X
+} HKGLVertexFunctions;
+
+static HKGLVertexFunctions g_vertex_core, g_vertex_legacy;
 
 /* The rest of what this file calls on the host, by the host's own names. */
 static struct {
@@ -222,6 +241,7 @@ static struct {
     void (*BindFramebuffer)(GLenum, GLuint);
     void (*DeleteFramebuffers)(GLsizei, const GLuint *);
     void (*GetIntegerv)(GLenum, GLint *);
+    GLenum (*GetError)(void);
     void (*GetFloatv)(GLenum, GLfloat *);
     void (*GetBooleanv)(GLenum, GLboolean *);
     const GLubyte *(*GetString)(GLenum);
@@ -232,10 +252,6 @@ static struct {
     void (*TexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
     void (*RenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
     GLboolean (*UnmapBuffer)(GLenum);
-    void (*GenVertexArrays)(GLsizei, GLuint *); /* APPLE on the Mac's legacy GL, core on ES 3 */
-    void (*BindVertexArray)(GLuint);
-    void (*DeleteVertexArrays)(GLsizei, const GLuint *);
-    GLboolean (*IsVertexArray)(GLuint);
 #if TARGET_OS_OSX
     void (*AlphaFunc)(GLenum, GLfloat);
     void (*ClearDepth)(GLdouble);
@@ -284,6 +300,7 @@ static int gl_load(void) {
         S(BindFramebuffer, "glBindFramebuffer");
         S(DeleteFramebuffers, "glDeleteFramebuffers");
         S(GetIntegerv, "glGetIntegerv");
+        S(GetError, "glGetError");
         S(GetFloatv, "glGetFloatv");
         S(GetBooleanv, "glGetBooleanv");
         S(GetString, "glGetString");
@@ -294,11 +311,21 @@ static int gl_load(void) {
         S(TexImage2D, "glTexImage2D");
         S(RenderbufferStorage, "glRenderbufferStorage");
         S(UnmapBuffer, "glUnmapBuffer");
+#define V(table, field, name) table.field = (__typeof__(table.field))dlsym(g_lib, name)
+#define VAO(table, suffix) \
+        V(table, GenVertexArrays, "glGenVertexArrays" suffix); \
+        V(table, BindVertexArray, "glBindVertexArray" suffix); \
+        V(table, DeleteVertexArrays, "glDeleteVertexArrays" suffix); \
+        V(table, IsVertexArray, "glIsVertexArray" suffix)
+        VAO(g_vertex_core, "");
+#define X(n, p, a) V(g_vertex_core, n, "gl" #n);
+        HK_GL_INSTANCING(X)
+#undef X
 #if TARGET_OS_OSX
-        S(GenVertexArrays, "glGenVertexArraysAPPLE");
-        S(BindVertexArray, "glBindVertexArrayAPPLE");
-        S(DeleteVertexArrays, "glDeleteVertexArraysAPPLE");
-        S(IsVertexArray, "glIsVertexArrayAPPLE");
+        VAO(g_vertex_legacy, "APPLE");
+#define X(n, p, a) V(g_vertex_legacy, n, "gl" #n "ARB");
+        HK_GL_INSTANCING(X)
+#undef X
         S(AlphaFunc, "glAlphaFunc");
         S(ClearDepth, "glClearDepth");
         S(DepthRange, "glDepthRange");
@@ -310,14 +337,13 @@ static int gl_load(void) {
         S(CGLSetCurrentContext, "CGLSetCurrentContext");
         S(CGLTexImageIOSurface2D, "CGLTexImageIOSurface2D");
 #else
-        S(GenVertexArrays, "glGenVertexArrays");
-        S(BindVertexArray, "glBindVertexArray");
-        S(DeleteVertexArrays, "glDeleteVertexArrays");
-        S(IsVertexArray, "glIsVertexArray");
+        VAO(g_vertex_legacy, "OES");
         S(ClearDepthf, "glClearDepthf");
         S(DepthRangef, "glDepthRangef");
         S(MapBufferRange, "glMapBufferRange");
 #endif
+#undef VAO
+#undef V
 #undef S
     });
     return g_lib != NULL;
@@ -340,6 +366,8 @@ typedef struct HKGLContext {
     uint32_t magic;
     _Atomic int refs;
     void *native;          /* Mac: the host's CGLContextObj; iOS: an EAGLContext (retained) */
+    const HKGLVertexFunctions *vertex;
+    GLenum shim_error;     /* a guest GL call that the current host context cannot perform */
     pthread_mutex_t lock;  /* CGLLockContext; recursive */
     HKGLPixelFormat pf;
     void *owner;           /* the NSOpenGLContext wrapping it (not retained) */
@@ -440,12 +468,15 @@ static HKGLContext *ctx_create(const HKGLPixelFormat *pf, HKGLContext *share) {
         return NULL;
     }
     c->native = native;
+    c->vertex = profile == 0x1000 ? &g_vertex_legacy : &g_vertex_core;
 #else
     Class eagl = NSClassFromString(@"EAGLContext");
     id group = ctx_valid(share) ? [(__bridge id)share->native valueForKey:@"sharegroup"] : nil;
     id e = nil;
-    for (NSUInteger api = kEAGLRenderingAPIOpenGLES3; api >= kEAGLRenderingAPIOpenGLES2 && !e; api--)
+    for (NSUInteger api = kEAGLRenderingAPIOpenGLES3; api >= kEAGLRenderingAPIOpenGLES2 && !e; api--) {
         e = ((id(*)(id, SEL, NSUInteger, id))objc_msgSend)([eagl alloc], @selector(initWithAPI:sharegroup:), api, group);
+        if (e) c->vertex = api == kEAGLRenderingAPIOpenGLES3 ? &g_vertex_core : &g_vertex_legacy;
+    }
     if (!e) {
         hk_log("OpenGL: no EAGLContext");
         free(c);
@@ -1186,6 +1217,25 @@ HK_GL_VOID(X)
 HK_GL_RET(X)
 #undef X
 
+HK_GL_FN(GLenum, glGetError, (void)) {
+    if (t_cur && t_cur->shim_error) {
+        GLenum error = t_cur->shim_error;
+        t_cur->shim_error = GL_NO_ERROR;
+        return error;
+    }
+    return R.GetError ? R.GetError() : GL_NO_ERROR;
+}
+
+#define X(n, p, a) \
+    HK_GL_FN(void, gl##n, p) { \
+        if (!t_cur) return; \
+        if (t_cur->vertex->n) t_cur->vertex->n a; \
+        else t_cur->shim_error = GL_INVALID_OPERATION; \
+    } \
+    HK_GL_FN(void, gl##n##ARB, p) { hk_gl##n a; }
+HK_GL_INSTANCING(X)
+#undef X
+
 /* ---- framebuffer 0 is the context's default framebuffer ---- */
 
 HK_GL_FN(void, glBindFramebuffer, (GLenum target, GLuint fb)) {
@@ -1394,17 +1444,24 @@ HK_GL_FN(void, glVertexAttribPointer, (GLuint i, GLint size, GLenum type, GLbool
     if (R.VertexAttribPointer) R.VertexAttribPointer(i, size, type, norm, stride, p);
 }
 
-HK_GL_FN(void, glGenVertexArraysAPPLE, (GLsizei n, GLuint *a)) {
-    if (R.GenVertexArrays) R.GenVertexArrays(n, a);
+HK_GL_FN(void, glGenVertexArrays, (GLsizei n, GLuint *a)) {
+    if (t_cur && t_cur->vertex->GenVertexArrays) t_cur->vertex->GenVertexArrays(n, a);
 }
-HK_GL_FN(void, glBindVertexArrayAPPLE, (GLuint a)) {
-    if (t_cur) t_cur->vao = a;
-    if (R.BindVertexArray) R.BindVertexArray(a);
+HK_GL_FN(void, glBindVertexArray, (GLuint a)) {
+    if (!t_cur || !t_cur->vertex->BindVertexArray) return;
+    t_cur->vertex->BindVertexArray(a);
+    t_cur->vao = a;
 }
-HK_GL_FN(void, glDeleteVertexArraysAPPLE, (GLsizei n, const GLuint *a)) {
-    if (R.DeleteVertexArrays) R.DeleteVertexArrays(n, a);
+HK_GL_FN(void, glDeleteVertexArrays, (GLsizei n, const GLuint *a)) {
+    if (t_cur && t_cur->vertex->DeleteVertexArrays) t_cur->vertex->DeleteVertexArrays(n, a);
 }
-HK_GL_FN(GLboolean, glIsVertexArrayAPPLE, (GLuint a)) { return R.IsVertexArray ? R.IsVertexArray(a) : 0; }
+HK_GL_FN(GLboolean, glIsVertexArray, (GLuint a)) {
+    return t_cur && t_cur->vertex->IsVertexArray ? t_cur->vertex->IsVertexArray(a) : 0;
+}
+HK_GL_FN(void, glGenVertexArraysAPPLE, (GLsizei n, GLuint *a)) { hk_glGenVertexArrays(n, a); }
+HK_GL_FN(void, glBindVertexArrayAPPLE, (GLuint a)) { hk_glBindVertexArray(a); }
+HK_GL_FN(void, glDeleteVertexArraysAPPLE, (GLsizei n, const GLuint *a)) { hk_glDeleteVertexArrays(n, a); }
+HK_GL_FN(GLboolean, glIsVertexArrayAPPLE, (GLuint a)) { return hk_glIsVertexArray(a); }
 
 /* Desktop internal formats ES does not take: legacy component counts and sized formats ES 3 pairs differently. */
 static GLint es_internal_format(GLint internal, GLenum format, GLenum type) {
@@ -1450,37 +1507,75 @@ HK_GL_FN(void, glRenderbufferStorage, (GLenum target, GLenum format, GLsizei w, 
     if (R.RenderbufferStorage) R.RenderbufferStorage(target, format, w, h);
 }
 
-/* ---- shaders: desktop GLSL (1.10/1.20, no #version or a desktop one) as GLSL ES 1.00 ---- */
+/* ---- shaders: legacy desktop GLSL as ES 1.00, and GLSL 1.50 as ES 3.00 ---- */
 
-/* The source for OpenGL ES: a desktop #version line goes (ES 1.00 is the default), and a fragment shader gets a
-   default float precision (desktop GLSL needs none) after any leading #extension lines. Shaders already for ES
-   (#version 100 or 300 es) are left alone. malloc'd. */
+/* Map the version directive and supply desktop GLSL's default float precision in fragment shaders. GLSL 1.50
+   code can use the syntax shared with GLSL ES 3.00; the host compiler still checks individual features. malloc'd. */
 static char *es_shader_source(const char *src, int fragment) {
-    if (strstr(src, "#version 100") || strstr(src, " es\n") || strstr(src, " es\r")) return strdup(src);
     size_t len = strlen(src);
     char *out = malloc(len + 64), *o = out;
+    if (!out) return NULL;
     const char *p = src;
-    int head = 1, added = !fragment;
+    int head = 1, added = !fragment, seen_version = 0, block_comment = 0;
     while (*p) {
         const char *eol = strchr(p, '\n');
         size_t n = eol ? (size_t)(eol - p + 1) : strlen(p);
+        const char *end = p + n;
         const char *t = p;
-        while (t < p + n && (*t == ' ' || *t == '\t')) t++;
-        int is_version = !strncmp(t, "#version", 8);
-        int keeps_head = !strncmp(t, "#extension", 10) || *t == '\n' || *t == '\r' || (t[0] == '/' && t[1] == '/') || is_version;
-        if (head && !keeps_head) {
-            head = 0;
-            if (!added) {
-                o += sprintf(o, "precision highp float;\n");
-                added = 1;
+        if (head) {
+            /* A comment may end before the first token or span lines with apparent directives. */
+            while (t < end) {
+                if (block_comment) {
+                    if (end - t >= 2 && t[0] == '*' && t[1] == '/') {
+                        t += 2;
+                        block_comment = 0;
+                    } else t++;
+                } else if (isspace((unsigned char)*t)) {
+                    t++;
+                } else if (end - t >= 2 && t[0] == '/' && t[1] == '*') {
+                    t += 2;
+                    block_comment = 1;
+                } else if (end - t >= 2 && t[0] == '/' && t[1] == '/') {
+                    t = end;
+                } else break;
             }
         }
-        if (is_version) *o++ = '\n'; /* keep the line count */
-        else {
+        int is_version = head && !seen_version && end - t > 8 && !strncmp(t, "#version", 8)
+                         && (t[8] == ' ' || t[8] == '\t');
+        if (is_version) {
+            seen_version = 1;
+            const char *number = t + 8;
+            while (*number == ' ' || *number == '\t') number++;
+            long version = 0;
+            if (isdigit((unsigned char)*number)) {
+                char *suffix;
+                version = strtol(number, &suffix, 10);
+                while (*suffix == ' ' || *suffix == '\t') suffix++;
+                if (version == 100 || (end - suffix >= 2 && !strncmp(suffix, "es", 2))) {
+                    free(out);
+                    return strdup(src);
+                }
+            }
+            memcpy(o, p, (size_t)(t - p));
+            o += t - p;
+            if (version == 150) o += sprintf(o, "#version 300 es\n");
+            else *o++ = '\n';
+        } else {
+            if (head && t < end && strncmp(t, "#extension", 10)) {
+                head = 0;
+                if (!added) {
+                    memcpy(o, p, (size_t)(t - p));
+                    o += t - p;
+                    o += sprintf(o, "precision highp float;\n");
+                    added = 1;
+                    n = (size_t)(end - t);
+                    p = t;
+                }
+            }
             memcpy(o, p, n);
             o += n;
         }
-        p += n;
+        p = end;
     }
     if (!added) o += sprintf(o, "\nprecision highp float;\n");
     *o = 0;
@@ -1506,6 +1601,7 @@ static void dump_shader(GLuint shader, const char *src, int fragment) {
         fclose(f);
     }
     char *es = es_shader_source(src, fragment);
+    if (!es) return;
     snprintf(path, sizeof path, "%s/%04d.es.%s", dir, k, ext);
     if ((f = fopen(path, "w"))) {
         if (!strstr(es, "#version")) fputs("#version 100\n", f);
@@ -1521,6 +1617,7 @@ HK_GL_FN(void, glShaderSource, (GLuint shader, GLsizei count, const GLchar *cons
     for (GLsizei i = 0; i < count; i++)
         if (strings[i]) total += lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
     char *src = malloc(total + 1), *o = src;
+    if (!src) return;
     for (GLsizei i = 0; i < count; i++) {
         if (!strings[i]) continue;
         size_t n = lengths && lengths[i] >= 0 ? (size_t)lengths[i] : strlen(strings[i]);
@@ -1537,6 +1634,7 @@ HK_GL_FN(void, glShaderSource, (GLuint shader, GLsizei count, const GLchar *cons
 #else
     char *es = es_shader_source(src, fragment);
     free(src);
+    if (!es) return;
     src = es;
     const GLchar *one = src;
 #endif
