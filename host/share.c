@@ -730,6 +730,18 @@ static const char coding_mode_script[] =
     "fi\n"
     "echo 'Log out and back in to apply all desktop settings.'\n";
 
+static const char apps_only_script[] =
+    "#!/bin/sh\n"
+    "set -eu\n"
+    "umask 077\n"
+    "work=$(mktemp -d \"${TMPDIR:-/tmp}/henge-apps.XXXXXX\")\n"
+    "trap 'rm -f \"$work/agent.gz\" \"$work/Henge Apps\"; rmdir \"$work\"' EXIT\n"
+    "trap 'exit 1' HUP INT TERM\n"
+    "curl -fsS http://" HV_SHARE_ADDR "/.henge/agent -o \"$work/agent.gz\"\n"
+    "gzip -dc \"$work/agent.gz\" > \"$work/Henge Apps\"\n"
+    "chmod 700 \"$work/Henge Apps\"\n"
+    "\"$work/Henge Apps\" --apps-only </dev/null\n";
+
 static int serve_agent(Conn *c, Request *r) {
     if (body_discard(c, r) != 0) return -1;
     int fd = agent_path[0] ? open(agent_path, O_RDONLY) : -1;
@@ -798,6 +810,10 @@ static int serve_henge(Conn *c, Request *r) {
     if (!strcmp(what, "coding-mode") && !strcmp(r->method, "GET")) {
         if (body_discard(c, r) != 0) return -1;
         return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", coding_mode_script, sizeof coding_mode_script - 1);
+    }
+    if (!strcmp(what, "apps-only") && !strcmp(r->method, "GET")) {
+        if (body_discard(c, r) != 0) return -1;
+        return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", apps_only_script, sizeof apps_only_script - 1);
     }
     if (!strcmp(what, "agent") && !strcmp(r->method, "GET")) return serve_agent(c, r);
     if (!strcmp(what, "clipboard") && !strcmp(r->method, "GET")) return clipboard_get(c, r);

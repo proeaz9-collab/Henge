@@ -3,6 +3,7 @@
 #include "sysreg.h"
 
 #include <errno.h>
+#include <TargetConditionals.h>
 #include <mach/mach.h>
 #include <mach/mach_error.h>
 #include <mach/vm_map.h>
@@ -278,11 +279,21 @@ int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpu, uint64_t ram_size,
         if (b->ram == MAP_FAILED) fprintf(stderr, "hengevm: guest RAM file %s failed: %s; using anonymous memory\n", ram_file, strerror(errno));
         else {
             fprintf(stderr, "hengevm: guest RAM (%llu MB) is backed by a file\n", (unsigned long long)(ram_size >> 20));
-            if (!getenv("HV_RAM_NO_PREFAULT")) {
+            int prefault = !getenv("HV_RAM_NO_PREFAULT");
+#if TARGET_OS_IPHONE
+            /* On a large guest, touching every page writes gigabytes to the backing file at boot. */
+            if (ram_size > (4ull << 30)) {
+                const char *warm = getenv("HV_RAM_PREFAULT");
+                prefault = prefault && warm && atoi(warm);
+            }
+#endif
+            if (prefault) {
                 struct PrefaultArgs *a = malloc(sizeof *a);
-                a->ram = b->ram, a->size = ram_size;
-                if (pthread_create(&b->prefault_thread, NULL, prefault_thread, a) == 0) b->prefault_started = 1;
-                else free(a);
+                if (a) {
+                    *a = (struct PrefaultArgs){b->ram, ram_size};
+                    if (pthread_create(&b->prefault_thread, NULL, prefault_thread, a) == 0) b->prefault_started = 1;
+                    else free(a);
+                }
             }
         }
     }

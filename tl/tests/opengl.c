@@ -3,6 +3,7 @@
 #include <OpenGL/gl3.h>
 #include <dlfcn.h>
 #include <stdio.h>
+#include <string.h>
 
 #define CHECK(condition) do { \
     if (!(condition)) { fprintf(stderr, "FAIL OpenGL line %d: %s\n", __LINE__, #condition); return 1; } \
@@ -33,6 +34,7 @@ int main(void) {
     CHECK(pCGLSetCurrentContext(context) == 0);
 
     LOAD(glGetString); LOAD(glGetIntegerv); LOAD(glGetError);
+    LOAD(glGetStringi);
     LOAD(glGenVertexArrays); LOAD(glBindVertexArray); LOAD(glIsVertexArray); LOAD(glDeleteVertexArrays);
     LOAD_AS(glBindVertexArray, glBindVertexArrayAPPLE);
     LOAD(glGenBuffers); LOAD(glBindBuffer); LOAD(glBufferData); LOAD(glDeleteBuffers);
@@ -46,6 +48,12 @@ int main(void) {
     LOAD(glCreateProgram); LOAD(glAttachShader); LOAD(glBindAttribLocation); LOAD(glLinkProgram);
     LOAD(glGetProgramiv); LOAD(glUseProgram); LOAD(glDeleteProgram);
     LOAD(glViewport); LOAD(glClearColor); LOAD(glClear); LOAD(glReadPixels);
+    LOAD(glMapBufferRange); LOAD(glUnmapBuffer);
+    LOAD(glGenSamplers); LOAD(glBindSampler); LOAD(glSamplerParameteri); LOAD(glGetSamplerParameteriv); LOAD(glDeleteSamplers);
+    LOAD(glFenceSync); LOAD(glClientWaitSync); LOAD(glDeleteSync);
+    LOAD(glReadBuffer); LOAD_AS(glDrawBuffers, glDrawBuffersARB);
+    LOAD_AS(glRenderbufferStorageMultisample, glRenderbufferStorageMultisampleEXT);
+    LOAD_AS(glBlitFramebuffer, glBlitFramebufferEXT); LOAD(glClearBufferfv);
 
     GLuint vao = 0;
     pglGenVertexArrays(1, &vao);
@@ -62,7 +70,11 @@ int main(void) {
     GLuint buffers[3];
     pglGenBuffers(3, buffers);
     pglBindBuffer(GL_ARRAY_BUFFER, buffers[0]);
-    pglBufferData(GL_ARRAY_BUFFER, sizeof vertices, vertices, GL_STATIC_DRAW);
+    pglBufferData(GL_ARRAY_BUFFER, sizeof vertices, NULL, GL_STATIC_DRAW);
+    void *mapped = pglMapBufferRange(GL_ARRAY_BUFFER, 0, sizeof vertices, GL_MAP_WRITE_BIT);
+    CHECK(mapped);
+    memcpy(mapped, vertices, sizeof vertices);
+    CHECK(pglUnmapBuffer(GL_ARRAY_BUFFER));
     pglVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 0, NULL);
     pglEnableVertexAttribArray(0);
     pglBindBuffer(GL_ARRAY_BUFFER, buffers[1]);
@@ -74,7 +86,17 @@ int main(void) {
     pglBufferData(GL_ELEMENT_ARRAY_BUFFER, sizeof indices, indices, GL_STATIC_DRAW);
 
     CHECK(pglGetString(GL_VERSION));
-    const char *header = "/* Shader header\n#version 120\n*/\n#version 150\n";
+    CHECK(pglGetStringi(GL_EXTENSIONS, 0));
+    GLuint sampler = 0;
+    pglGenSamplers(1, &sampler);
+    pglBindSampler(0, sampler);
+    pglSamplerParameteri(sampler, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    pglGetSamplerParameteriv(sampler, GL_TEXTURE_MIN_FILTER, &bound);
+    CHECK(bound == GL_NEAREST);
+    pglBindSampler(0, 0);
+    pglDeleteSamplers(1, &sampler);
+
+    const char *header = "/* Shader header\n#version 120\n*/\n#version 330 core\n";
     const char *vertex_source[] = {header, "in vec2 pos; in float dx; void main() { gl_Position = vec4(pos + vec2(dx, 0), 0, 1); }"};
     const char *fragment_source[] = {header, "out vec4 color; void main() { color = vec4(1, 0, 0, 1); }"};
     GLuint vertex = pglCreateShader(GL_VERTEX_SHADER), fragment = pglCreateShader(GL_FRAGMENT_SHADER);
@@ -117,6 +139,35 @@ int main(void) {
         CHECK(pixels[16][0] == 255 && pixels[48][0] == 255 && pixels[32][0] == 0);
     }
 
+    GLuint msaa_fb = 0, msaa_rb = 0;
+    GLint max_samples = 0;
+    pglGetIntegerv(GL_MAX_SAMPLES, &max_samples);
+    CHECK(max_samples >= 2);
+    pglGenFramebuffers(1, &msaa_fb);
+    pglBindFramebuffer(GL_FRAMEBUFFER, msaa_fb);
+    pglGenRenderbuffers(1, &msaa_rb);
+    pglBindRenderbuffer(GL_RENDERBUFFER, msaa_rb);
+    pglRenderbufferStorageMultisampleEXT(GL_RENDERBUFFER, 2, GL_RGBA8, 64, 32);
+    pglFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_RENDERBUFFER, msaa_rb);
+    CHECK(pglCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE);
+    const GLenum color = GL_COLOR_ATTACHMENT0;
+    pglDrawBuffersARB(1, &color);
+    pglReadBuffer(color);
+    const GLfloat green[] = {0.f, 1.f, 0.f, 1.f};
+    pglClearBufferfv(GL_COLOR, 0, green);
+    pglBindFramebuffer(GL_DRAW_FRAMEBUFFER, fb);
+    pglBlitFramebufferEXT(0, 0, 64, 32, 0, 0, 64, 32, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+    GLsync fence = pglFenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
+    CHECK(fence);
+    GLenum waited = pglClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, 1000000000);
+    CHECK(waited == GL_ALREADY_SIGNALED || waited == GL_CONDITION_SATISFIED);
+    pglDeleteSync(fence);
+    pglBindFramebuffer(GL_READ_FRAMEBUFFER, fb);
+    GLubyte pixel[4];
+    pglReadPixels(32, 16, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel);
+    CHECK(pixel[0] == 0 && pixel[1] == 255 && pixel[2] == 0 && pglGetError() == GL_NO_ERROR);
+    pglDeleteFramebuffers(1, &msaa_fb);
+    pglDeleteRenderbuffers(1, &msaa_rb);
     pglDeleteFramebuffers(1, &fb);
     pglDeleteRenderbuffers(1, &rb);
     pglUseProgram(0);
@@ -129,6 +180,6 @@ int main(void) {
     pglDeleteBuffers(3, buffers);
     CHECK(pglGetError() == GL_NO_ERROR);
     CHECK(pCGLSetCurrentContext(NULL) == 0 && pCGLDestroyContext(context) == 0 && dlclose(gl) == 0);
-    puts("PASS OpenGL instancing");
+    puts("PASS OpenGL instancing, buffer maps, samplers, sync and multisample resolve");
     return 0;
 }

@@ -60,9 +60,15 @@ Details. It reduces Finder, Dock and window animation and pauses Spotlight index
 command restores the saved preferences and resumes indexing if the mode paused it. Either command may ask for the
 guest administrator password.
 
+**Apps Only** covers the macOS desktop while you open and quit installed apps from a small panel. In the Mac session's
+Details, tap **Type the Launcher Command** with Terminal open in macOS, then press Return. **Exit Apps Only** brings the
+desktop back. The panel opens an installed Apple silicon Blender and can render a `.blend` frame to PNG with Cycles on
+the CPU. It saves the image and `render.log` under `Documents/Henge Renders`. The Blender viewport still depends on the
+guest's Metal support.
+
 ## Update an installed copy
 
-This fork builds Henge 0.3.4 (105) with the original `com.henge.app` identifier. Shut down the guest Mac normally
+This fork builds Henge 0.3.5 (106) with the original `com.henge.app` identifier. Shut down the guest Mac normally
 before updating. Install the new IPA over Henge with the same sideloader and Apple account. If you use TrollStore,
 open the TIPA in the same TrollStore installation. Keeping the app's data container keeps the virtual Macs, shared
 files and downloaded macOS images. The Install tab preselects an available download so it can be reused.
@@ -83,8 +89,9 @@ Then a Henge folder in the Mac's home folder is the same folder as Files › Hen
 - iPadOS keeps some keyboard shortcuts for itself, such as Command-Tab.
 - It's emulation, so it runs slower than a real Mac.
 
-The experimental **Mac Apps** mode can run OpenGL apps directly through OpenGL ES on iOS. It supports vertex array
-objects, instanced drawing and the GLSL 1.50 syntax shared with GLSL ES 3.00.
+The experimental **Mac Apps** mode translates compatible desktop OpenGL calls to OpenGL ES on iOS. It supports vertex
+arrays, instancing, buffer mapping, samplers, sync objects, multisample framebuffer resolves and the GLSL core syntax
+shared with GLSL ES 3.00. Its available OpenGL features depend on the host backend.
 
 ## Screenshots
 
@@ -118,8 +125,8 @@ That produces `~/Desktop/Henge.ipa`, and `package_ipa.sh --trollstore` writes `H
 
 `make` builds the engine for the Mac, `build/hengevm`, and `make test` runs its tests.
 
-On Apple Silicon, `make -C tl test-opengl` checks OpenGL library loading, instanced drawing and pixel output through
-the Mac Apps loader.
+On Apple Silicon, `make -C tl test-opengl` checks OpenGL library loading, instancing, buffer mapping, samplers,
+sync objects and multisample framebuffer output through the Mac Apps loader.
 
 ## Licence
 

@@ -14,6 +14,7 @@ enum Sharing {
     static let unlightenCommand = "curl -s http://10.0.2.4/.henge/unlighten | sh"
     static let codingModeCommand = "curl -fsS http://10.0.2.4/.henge/coding-mode | sh -s -- on"
     static let undoCodingModeCommand = "curl -fsS http://10.0.2.4/.henge/coding-mode | sh -s -- off"
+    static let appsOnlyCommand = "curl -fsS http://10.0.2.4/.henge/apps-only | sh"
 
     /// Before a Mac starts.
     static func prepare() {

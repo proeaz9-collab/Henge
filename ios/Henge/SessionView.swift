@@ -547,6 +547,17 @@ struct SessionView: View {
                     Text("Less drawing for the emulated CPUs: window and Dock animations, desktop widgets, the screen saver and a moving wallpaper go. Open Terminal on the Mac, tap the button and press Return, then log out and back in. Also turn on Reduce Motion and Reduce Transparency in the Mac's System Settings, Accessibility. Undo puts it back, apart from the wallpaper. Needs the Mac's keyboard layout to be U.S.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
+                Section("Apps Only") {
+                    Button("Type the Launcher Command") {
+                        showDetails = false
+                        Task {
+                            try? await Task.sleep(nanoseconds: 600_000_000)
+                            await Keys.typeSlowly(Sharing.appsOnlyCommand)
+                        }
+                    }
+                    Text("Open Terminal in macOS, tap the button and press Return. Use Open App and Quit App on the dark desktop. Exit Apps Only brings the normal desktop back.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
                 Section("Aggressive coding mode") {
                     Button("Type the Enable Command") {
                         showDetails = false

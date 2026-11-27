@@ -118,7 +118,10 @@ static void keepMounted(void) {
     [task launchAndReturnError:NULL];
 }
 
-int main(void) {
+int henge_apps_run(void);
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--apps-only")) return henge_apps_run();
     @autoreleasepool {
         lastChange = NSPasteboard.generalPasteboard.changeCount;
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{ followDevice(); });

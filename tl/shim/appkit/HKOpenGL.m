@@ -46,13 +46,18 @@ typedef char GLchar;
 typedef intptr_t GLintptr;
 typedef intptr_t GLsizeiptr;
 typedef uint8_t GLubyte;
+typedef int64_t GLint64;
+typedef uint64_t GLuint64;
+typedef struct __GLsync *GLsync;
 
 enum {
     GL_NO_ERROR = 0, GL_INVALID_ENUM = 0x0500, GL_INVALID_OPERATION = 0x0502,
+    GL_BACK_LEFT = 0x0402, GL_BACK = 0x0405, GL_READ_BUFFER = 0x0C02,
     GL_POINT_SMOOTH = 0x0B10, GL_LINE_SMOOTH = 0x0B20, GL_LINE_STIPPLE = 0x0B24, GL_POLYGON_SMOOTH = 0x0B41,
     GL_LIGHTING = 0x0B50, GL_COLOR_MATERIAL = 0x0B57, GL_FOG = 0x0B60, GL_NORMALIZE = 0x0BA1, GL_ALPHA_TEST = 0x0BC0,
     GL_ALPHA_TEST_FUNC = 0x0BC1, GL_ALPHA_TEST_REF = 0x0BC2, GL_COLOR_LOGIC_OP = 0x0BF2, GL_TEXTURE_1D = 0x0DE0,
-    GL_TEXTURE_2D = 0x0DE1, GL_PACK_ROW_LENGTH = 0x0D02, GL_PACK_ALIGNMENT = 0x0D05, GL_POLYGON_OFFSET_POINT = 0x2A01,
+    GL_TEXTURE_2D = 0x0DE1, GL_PACK_ROW_LENGTH = 0x0D02, GL_PACK_SKIP_ROWS = 0x0D03, GL_PACK_SKIP_PIXELS = 0x0D04,
+    GL_PACK_ALIGNMENT = 0x0D05, GL_POLYGON_OFFSET_POINT = 0x2A01,
     GL_POLYGON_OFFSET_LINE = 0x2A02, GL_CLIP_PLANE0 = 0x3000, GL_CLIP_PLANE5 = 0x3005, GL_MULTISAMPLE = 0x809D,
     GL_TEXTURE_RECTANGLE = 0x84F5, GL_DEPTH_CLAMP = 0x864F, GL_VERTEX_PROGRAM_POINT_SIZE = 0x8642,
     GL_POINT_SPRITE = 0x8861, GL_TEXTURE_CUBE_MAP_SEAMLESS = 0x884F, GL_FRAMEBUFFER_SRGB = 0x8DB9,
@@ -210,6 +215,55 @@ static int g_log;
     X(GLboolean, IsShader, (GLuint a), (a)) \
     X(GLboolean, IsTexture, (GLuint a), (a))
 
+/* OpenGL ES 3 entry points with matching desktop signatures. */
+#define HK_GL_ES3_VOID(X) \
+    X(BindBufferBase, (GLenum target, GLuint index, GLuint buffer), (target, index, buffer)) \
+    X(BindBufferRange, (GLenum target, GLuint index, GLuint buffer, GLintptr offset, GLsizeiptr size), (target, index, buffer, offset, size)) \
+    X(BindSampler, (GLuint unit, GLuint sampler), (unit, sampler)) \
+    X(BlitFramebuffer, (GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1, GLbitfield mask, GLenum filter), \
+        (sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter)) \
+    X(ClearBufferfi, (GLenum buffer, GLint drawbuffer, GLfloat depth, GLint stencil), (buffer, drawbuffer, depth, stencil)) \
+    X(ClearBufferfv, (GLenum buffer, GLint drawbuffer, const GLfloat *value), (buffer, drawbuffer, value)) \
+    X(ClearBufferiv, (GLenum buffer, GLint drawbuffer, const GLint *value), (buffer, drawbuffer, value)) \
+    X(ClearBufferuiv, (GLenum buffer, GLint drawbuffer, const GLuint *value), (buffer, drawbuffer, value)) \
+    X(CopyBufferSubData, (GLenum read, GLenum write, GLintptr from, GLintptr to, GLsizeiptr size), (read, write, from, to, size)) \
+    X(DeleteSamplers, (GLsizei count, const GLuint *samplers), (count, samplers)) \
+    X(DeleteSync, (GLsync sync), (sync)) \
+    X(DrawRangeElements, (GLenum mode, GLuint start, GLuint end, GLsizei count, GLenum type, const void *indices), (mode, start, end, count, type, indices)) \
+    X(FlushMappedBufferRange, (GLenum target, GLintptr offset, GLsizeiptr length), (target, offset, length)) \
+    X(FramebufferTextureLayer, (GLenum target, GLenum attachment, GLuint texture, GLint level, GLint layer), (target, attachment, texture, level, layer)) \
+    X(GenSamplers, (GLsizei count, GLuint *samplers), (count, samplers)) \
+    X(GetBufferParameteri64v, (GLenum target, GLenum name, GLint64 *value), (target, name, value)) \
+    X(GetBufferPointerv, (GLenum target, GLenum name, void **value), (target, name, value)) \
+    X(GetInteger64v, (GLenum name, GLint64 *value), (name, value)) \
+    X(GetIntegeri_v, (GLenum name, GLuint index, GLint *value), (name, index, value)) \
+    X(GetSamplerParameterfv, (GLuint sampler, GLenum name, GLfloat *value), (sampler, name, value)) \
+    X(GetSamplerParameteriv, (GLuint sampler, GLenum name, GLint *value), (sampler, name, value)) \
+    X(GetSynciv, (GLsync sync, GLenum name, GLsizei count, GLsizei *length, GLint *values), (sync, name, count, length, values)) \
+    X(SamplerParameterf, (GLuint sampler, GLenum name, GLfloat value), (sampler, name, value)) \
+    X(SamplerParameterfv, (GLuint sampler, GLenum name, const GLfloat *value), (sampler, name, value)) \
+    X(SamplerParameteri, (GLuint sampler, GLenum name, GLint value), (sampler, name, value)) \
+    X(SamplerParameteriv, (GLuint sampler, GLenum name, const GLint *value), (sampler, name, value)) \
+    X(TexImage3D, (GLenum target, GLint level, GLint internal, GLsizei w, GLsizei h, GLsizei d, GLint border, GLenum format, GLenum type, const void *data), \
+        (target, level, internal, w, h, d, border, format, type, data)) \
+    X(TexSubImage3D, (GLenum target, GLint level, GLint x, GLint y, GLint z, GLsizei w, GLsizei h, GLsizei d, GLenum format, GLenum type, const void *data), \
+        (target, level, x, y, z, w, h, d, format, type, data)) \
+    X(Uniform1ui, (GLint location, GLuint value), (location, value)) \
+    X(Uniform1uiv, (GLint location, GLsizei count, const GLuint *value), (location, count, value)) \
+    X(UniformBlockBinding, (GLuint program, GLuint block, GLuint binding), (program, block, binding)) \
+    X(VertexAttribIPointer, (GLuint index, GLint size, GLenum type, GLsizei stride, const void *pointer), (index, size, type, stride, pointer)) \
+    X(WaitSync, (GLsync sync, GLbitfield flags, GLuint64 timeout), (sync, flags, timeout))
+
+#define HK_GL_ES3_RET(X) \
+    X(GLenum, ClientWaitSync, (GLsync sync, GLbitfield flags, GLuint64 timeout), (sync, flags, timeout)) \
+    X(GLsync, FenceSync, (GLenum condition, GLbitfield flags), (condition, flags)) \
+    X(GLint, GetFragDataLocation, (GLuint program, const GLchar *name), (program, name)) \
+    X(GLuint, GetUniformBlockIndex, (GLuint program, const GLchar *name), (program, name)) \
+    X(const GLubyte *, GetStringi, (GLenum name, GLuint index), (name, index)) \
+    X(GLboolean, IsSampler, (GLuint sampler), (sampler)) \
+    X(GLboolean, IsSync, (GLsync sync), (sync)) \
+    X(void *, MapBufferRange, (GLenum target, GLintptr offset, GLsizeiptr length, GLbitfield access), (target, offset, length, access))
+
 #define HK_GL_INSTANCING(X) \
     X(DrawArraysInstanced, (GLenum mode, GLint first, GLsizei count, GLsizei instances), (mode, first, count, instances)) \
     X(DrawElementsInstanced, (GLenum mode, GLsizei count, GLenum type, const void *indices, GLsizei instances), \
@@ -233,12 +287,16 @@ static HKGLVertexFunctions g_vertex_core, g_vertex_legacy;
 static struct {
 #define X(n, p, a) void(*n) p;
     HK_GL_VOID(X)
+    HK_GL_ES3_VOID(X)
 #undef X
 #define X(r, n, p, a) r(*n) p;
     HK_GL_RET(X)
+    HK_GL_ES3_RET(X)
 #undef X
     void (*VertexAttribPointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void *);
     void (*BindFramebuffer)(GLenum, GLuint);
+    void (*DrawBuffers)(GLsizei, const GLenum *);
+    void (*ReadBuffer)(GLenum);
     void (*DeleteFramebuffers)(GLsizei, const GLuint *);
     void (*GetIntegerv)(GLenum, GLint *);
     GLenum (*GetError)(void);
@@ -251,6 +309,7 @@ static struct {
     void (*ShaderSource)(GLuint, GLsizei, const GLchar *const *, const GLint *);
     void (*TexImage2D)(GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const void *);
     void (*RenderbufferStorage)(GLenum, GLenum, GLsizei, GLsizei);
+    void (*RenderbufferStorageMultisample)(GLenum, GLsizei, GLenum, GLsizei, GLsizei);
     GLboolean (*UnmapBuffer)(GLenum);
 #if TARGET_OS_OSX
     void (*AlphaFunc)(GLenum, GLfloat);
@@ -266,7 +325,6 @@ static struct {
 #else
     void (*ClearDepthf)(GLfloat);
     void (*DepthRangef)(GLfloat, GLfloat);
-    void *(*MapBufferRange)(GLenum, GLintptr, GLsizeiptr, GLbitfield);
 #endif
 } R;
 
@@ -292,12 +350,16 @@ static int gl_load(void) {
 #define S(field, name) R.field = (__typeof__(R.field))dlsym(g_lib, name)
 #define X(n, p, a) S(n, "gl" #n);
         HK_GL_VOID(X)
+        HK_GL_ES3_VOID(X)
 #undef X
 #define X(r, n, p, a) S(n, "gl" #n);
         HK_GL_RET(X)
+        HK_GL_ES3_RET(X)
 #undef X
         S(VertexAttribPointer, "glVertexAttribPointer");
         S(BindFramebuffer, "glBindFramebuffer");
+        S(DrawBuffers, "glDrawBuffers");
+        S(ReadBuffer, "glReadBuffer");
         S(DeleteFramebuffers, "glDeleteFramebuffers");
         S(GetIntegerv, "glGetIntegerv");
         S(GetError, "glGetError");
@@ -310,6 +372,7 @@ static int gl_load(void) {
         S(ShaderSource, "glShaderSource");
         S(TexImage2D, "glTexImage2D");
         S(RenderbufferStorage, "glRenderbufferStorage");
+        S(RenderbufferStorageMultisample, "glRenderbufferStorageMultisample");
         S(UnmapBuffer, "glUnmapBuffer");
 #define V(table, field, name) table.field = (__typeof__(table.field))dlsym(g_lib, name)
 #define VAO(table, suffix) \
@@ -340,7 +403,6 @@ static int gl_load(void) {
         VAO(g_vertex_legacy, "OES");
         S(ClearDepthf, "glClearDepthf");
         S(DepthRangef, "glDepthRangef");
-        S(MapBufferRange, "glMapBufferRange");
 #endif
 #undef VAO
 #undef V
@@ -560,8 +622,9 @@ static void fbo_ensure(HKGLContext *c, GLint w, GLint h) {
     if (h < 1) h = 1;
     if (c->fbo && c->w == w && c->h == h) return;
     int fresh = !c->fbo;
-    GLint old_fb = 0, old_rb = 0;
+    GLint old_fb = 0, old_read = 0, old_rb = 0;
     R.GetIntegerv(GL_FRAMEBUFFER_BINDING, &old_fb);
+    R.GetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &old_read);
     R.GetIntegerv(GL_RENDERBUFFER_BINDING, &old_rb);
     if (fresh) {
         R.GenFramebuffers(1, &c->fbo);
@@ -589,7 +652,8 @@ static void fbo_ensure(HKGLContext *c, GLint w, GLint h) {
         R.Viewport(0, 0, w, h);
         R.Scissor(0, 0, w, h);
     } else {
-        R.BindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_fb);
+        R.BindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)old_fb);
+        R.BindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)old_read);
     }
     R.BindRenderbuffer(GL_RENDERBUFFER, (GLuint)old_rb);
     GLLOG("OpenGL: context %p default framebuffer %dx%d (fbo %u, %s)", c, w, h, c->fbo, c->surfaces ? "IOSurfaces" : "read back");
@@ -625,32 +689,42 @@ static void with_context(HKGLContext *c, void (^block)(void)) {
     pthread_mutex_unlock(&c->lock);
 }
 
-/* ---- presenting: the default framebuffer read back as an image (rows turned over: GL's run bottom up) ---- */
+/* ---- presenting: the default framebuffer read back as an image ---- */
 
 static void free_pixels(void *info, const void *data, size_t size) { free((void *)data); }
 
 static CGImageRef fbo_image(HKGLContext *c) {
     if (!c->fbo || !R.ReadPixels) return NULL;
     size_t w = (size_t)c->w, h = (size_t)c->h, stride = w * 4;
-    GLint old_fb = 0, align = 4, row = 0, pack_buf = 0;
-    R.GetIntegerv(GL_FRAMEBUFFER_BINDING, &old_fb);
+    uint8_t *pixels = malloc(stride * h);
+    if (!pixels) return NULL;
+    GLint old_fb = 0, old_mode = GL_COLOR_ATTACHMENT0, align = 4, row = 0, skip_rows = 0, skip_pixels = 0, pack_buf = 0;
+    R.GetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &old_fb);
     R.GetIntegerv(GL_PACK_ALIGNMENT, &align);
     R.GetIntegerv(GL_PACK_ROW_LENGTH, &row);
+    R.GetIntegerv(GL_PACK_SKIP_ROWS, &skip_rows);
+    R.GetIntegerv(GL_PACK_SKIP_PIXELS, &skip_pixels);
     R.GetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &pack_buf);
-    while (R.GetError() != GL_NO_ERROR) {} /* the queries above may not exist on every GL: forget their errors */
     if (pack_buf) R.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
-    R.BindFramebuffer(GL_FRAMEBUFFER, c->fbo);
+    R.BindFramebuffer(GL_READ_FRAMEBUFFER, c->fbo);
+    if (R.ReadBuffer) {
+        R.GetIntegerv(GL_READ_BUFFER, &old_mode);
+        R.ReadBuffer(GL_COLOR_ATTACHMENT0);
+    }
     R.PixelStorei(GL_PACK_ALIGNMENT, 4);
     if (row) R.PixelStorei(GL_PACK_ROW_LENGTH, 0);
-    uint8_t *px = malloc(stride * h), *up = malloc(stride * h);
-    R.ReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, px);
-    R.BindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_fb);
+    if (skip_rows) R.PixelStorei(GL_PACK_SKIP_ROWS, 0);
+    if (skip_pixels) R.PixelStorei(GL_PACK_SKIP_PIXELS, 0);
+    R.ReadPixels(0, 0, (GLsizei)w, (GLsizei)h, GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+    if (R.ReadBuffer) R.ReadBuffer((GLenum)old_mode);
+    R.BindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)old_fb);
     R.PixelStorei(GL_PACK_ALIGNMENT, align);
     if (row) R.PixelStorei(GL_PACK_ROW_LENGTH, row);
+    if (skip_rows) R.PixelStorei(GL_PACK_SKIP_ROWS, skip_rows);
+    if (skip_pixels) R.PixelStorei(GL_PACK_SKIP_PIXELS, skip_pixels);
     if (pack_buf) R.BindBuffer(GL_PIXEL_PACK_BUFFER, (GLuint)pack_buf);
-    for (size_t y = 0; y < h; y++) memcpy(up + y * stride, px + (h - 1 - y) * stride, stride);
-    free(px);
-    CGDataProviderRef dp = CGDataProviderCreateWithData(NULL, up, stride * h, free_pixels);
+    CGDataProviderRef dp = CGDataProviderCreateWithData(NULL, pixels, stride * h, free_pixels);
+    if (!dp) { free(pixels); return NULL; }
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     CGImageRef img = CGImageCreate(w, h, 8, 32, stride, cs, kCGImageAlphaNoneSkipLast | kCGBitmapByteOrderDefault, dp, NULL,
                                    false, kCGRenderingIntentDefault);
@@ -668,9 +742,9 @@ static IOSurfaceRef fbo_surface_frame(HKGLContext *c) {
     c->surf_cur = (c->surf_cur + 1) % 3;
     GLint old_fb = 0;
     R.GetIntegerv(GL_FRAMEBUFFER_BINDING, &old_fb);
-    if ((GLuint)old_fb != c->fbo) R.BindFramebuffer(GL_FRAMEBUFFER, c->fbo);
-    R.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, HK_SURFACE_TARGET, c->surf_tex[c->surf_cur], 0);
-    if ((GLuint)old_fb != c->fbo) R.BindFramebuffer(GL_FRAMEBUFFER, (GLuint)old_fb);
+    if ((GLuint)old_fb != c->fbo) R.BindFramebuffer(GL_DRAW_FRAMEBUFFER, c->fbo);
+    R.FramebufferTexture2D(GL_DRAW_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, HK_SURFACE_TARGET, c->surf_tex[c->surf_cur], 0);
+    if ((GLuint)old_fb != c->fbo) R.BindFramebuffer(GL_DRAW_FRAMEBUFFER, (GLuint)old_fb);
     return done;
 }
 
@@ -924,9 +998,8 @@ static HKGLContext *ctx_of(NSOpenGLContext *ctx) { return ctx ? ctx->_c : NULL; 
     CGRect b = host.bounds;
     surface.bounds = (CGRect){CGPointZero, b.size};
     surface.position = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
-    /* GL's rows run bottom up: an IOSurface written by GL is shown turned over (read-back images are turned already). */
-    BOOL bottom_up = CFGetTypeID((__bridge CFTypeRef)frame) != CGImageGetTypeID();
-    surface.transform = bottom_up ? CATransform3DMakeScale(1, -1, 1) : CATransform3DIdentity;
+    /* Both IOSurfaces and read-back images keep GL's bottom-up row order. */
+    surface.transform = CATransform3DMakeScale(1, -1, 1);
     surface.contents = frame;
     [CATransaction commit];
     static int said;
@@ -1217,6 +1290,19 @@ HK_GL_VOID(X)
 HK_GL_RET(X)
 #undef X
 
+static void unsupported_gl_call(void) {
+    if (t_cur && !t_cur->shim_error) t_cur->shim_error = GL_INVALID_OPERATION;
+}
+
+#define X(n, p, a) \
+    HK_GL_FN(void, gl##n, p) { if (R.n) R.n a; else unsupported_gl_call(); }
+HK_GL_ES3_VOID(X)
+#undef X
+#define X(r, n, p, a) \
+    HK_GL_FN(r, gl##n, p) { if (R.n) return R.n a; unsupported_gl_call(); return (r)0; }
+HK_GL_ES3_RET(X)
+#undef X
+
 HK_GL_FN(GLenum, glGetError, (void)) {
     if (t_cur && t_cur->shim_error) {
         GLenum error = t_cur->shim_error;
@@ -1244,15 +1330,40 @@ HK_GL_FN(void, glBindFramebuffer, (GLenum target, GLuint fb)) {
     if (R.BindFramebuffer) R.BindFramebuffer(target, fb);
 }
 HK_GL_FN(void, glDeleteFramebuffers, (GLsizei n, const GLuint *fbs)) {
-    HKGLContext *c = t_cur;
     if (!R.DeleteFramebuffers || n <= 0 || !fbs) return;
-    GLuint *keep = malloc(sizeof *keep * (size_t)n);
-    GLsizei k = 0;
-    for (GLsizei i = 0; i < n; i++)
-        if (!c || fbs[i] != c->fbo) keep[k++] = fbs[i];
-    R.DeleteFramebuffers(k, keep);
-    free(keep);
+    GLsizei first = 0;
+    if (t_cur && t_cur->fbo) {
+        for (GLsizei i = 0; i < n; i++) {
+            if (fbs[i] != t_cur->fbo) continue;
+            if (i > first) R.DeleteFramebuffers(i - first, fbs + first);
+            first = i + 1;
+        }
+    }
+    if (first < n) R.DeleteFramebuffers(n - first, fbs + first);
 }
+
+static GLenum default_color_buffer(GLenum mode, GLenum binding) {
+    if (t_cur && t_cur->fbo && R.GetIntegerv && (mode == GL_BACK || mode == GL_BACK_LEFT)) {
+        GLint framebuffer = 0;
+        R.GetIntegerv(binding, &framebuffer);
+        if ((GLuint)framebuffer == t_cur->fbo) return GL_COLOR_ATTACHMENT0;
+    }
+    return mode;
+}
+
+HK_GL_FN(void, glReadBuffer, (GLenum mode)) {
+    if (R.ReadBuffer) R.ReadBuffer(default_color_buffer(mode, GL_READ_FRAMEBUFFER_BINDING));
+    else unsupported_gl_call();
+}
+HK_GL_FN(void, glDrawBuffers, (GLsizei count, const GLenum *modes)) {
+    if (!R.DrawBuffers) { unsupported_gl_call(); return; }
+    if (count == 1 && modes) {
+        GLenum mode = default_color_buffer(modes[0], GL_FRAMEBUFFER_BINDING);
+        R.DrawBuffers(1, &mode);
+    } else R.DrawBuffers(count, modes);
+}
+HK_GL_FN(void, glDrawBuffer, (GLenum mode)) { hk_glDrawBuffers(1, &mode); }
+HK_GL_FN(void, glDrawBuffersARB, (GLsizei count, const GLenum *modes)) { hk_glDrawBuffers(count, modes); }
 
 /* ---- state ES lacks (iOS): the fixed-function enables, kept as state ---- */
 
@@ -1493,24 +1604,42 @@ HK_GL_FN(void, glTexImage2D, (GLenum target, GLint level, GLint internal, GLsize
     if (R.TexImage2D) R.TexImage2D(target, level, es_internal_format(internal, format, type), w, h, border, format, type, pixels);
 }
 
-HK_GL_FN(void, glRenderbufferStorage, (GLenum target, GLenum format, GLsizei w, GLsizei h)) {
+static GLenum renderbuffer_format(GLenum format) {
 #if !TARGET_OS_OSX
     switch (format) {
-    case GL_DEPTH_COMPONENT: case GL_DEPTH_COMPONENT32: format = GL_DEPTH_COMPONENT24; break;
-    case GL_DEPTH_STENCIL: format = GL_DEPTH24_STENCIL8; break;
-    case GL_STENCIL_INDEX: format = GL_STENCIL_INDEX8; break;
-    case GL_RGBA: format = GL_RGBA8; break;
-    case GL_RGB: format = GL_RGB8; break;
+    case GL_DEPTH_COMPONENT: case GL_DEPTH_COMPONENT32: return GL_DEPTH_COMPONENT24;
+    case GL_DEPTH_STENCIL: return GL_DEPTH24_STENCIL8;
+    case GL_STENCIL_INDEX: return GL_STENCIL_INDEX8;
+    case GL_RGBA: return GL_RGBA8;
+    case GL_RGB: return GL_RGB8;
     default: break;
     }
 #endif
-    if (R.RenderbufferStorage) R.RenderbufferStorage(target, format, w, h);
+    return format;
 }
 
-/* ---- shaders: legacy desktop GLSL as ES 1.00, and GLSL 1.50 as ES 3.00 ---- */
+HK_GL_FN(void, glRenderbufferStorage, (GLenum target, GLenum format, GLsizei w, GLsizei h)) {
+    if (R.RenderbufferStorage) R.RenderbufferStorage(target, renderbuffer_format(format), w, h);
+}
 
-/* Map the version directive and supply desktop GLSL's default float precision in fragment shaders. GLSL 1.50
-   code can use the syntax shared with GLSL ES 3.00; the host compiler still checks individual features. malloc'd. */
+HK_GL_FN(void, glRenderbufferStorageMultisample, (GLenum target, GLsizei samples, GLenum format, GLsizei w, GLsizei h)) {
+    if (R.RenderbufferStorageMultisample) R.RenderbufferStorageMultisample(target, samples, renderbuffer_format(format), w, h);
+    else unsupported_gl_call();
+}
+
+HK_GL_FN(void, glRenderbufferStorageMultisampleEXT, (GLenum target, GLsizei samples, GLenum format, GLsizei w, GLsizei h)) {
+    hk_glRenderbufferStorageMultisample(target, samples, format, w, h);
+}
+
+HK_GL_FN(void, glBlitFramebufferEXT, (GLint sx0, GLint sy0, GLint sx1, GLint sy1, GLint dx0, GLint dy0, GLint dx1, GLint dy1,
+                                     GLbitfield mask, GLenum filter)) {
+    hk_glBlitFramebuffer(sx0, sy0, sx1, sy1, dx0, dy0, dx1, dy1, mask, filter);
+}
+
+/* ---- shaders: the common desktop GLSL subset as ES 1.00 or ES 3.00 ---- */
+
+/* Map the version directive and supply desktop GLSL's default float precision in fragment shaders.
+   The host compiler still checks whether each feature is supported. The caller frees the result. */
 static char *es_shader_source(const char *src, int fragment) {
     size_t len = strlen(src);
     char *out = malloc(len + 64), *o = out;
@@ -1547,10 +1676,12 @@ static char *es_shader_source(const char *src, int fragment) {
             const char *number = t + 8;
             while (*number == ' ' || *number == '\t') number++;
             long version = 0;
+            const char *profile = end;
             if (isdigit((unsigned char)*number)) {
                 char *suffix;
                 version = strtol(number, &suffix, 10);
                 while (*suffix == ' ' || *suffix == '\t') suffix++;
+                profile = suffix;
                 if (version == 100 || (end - suffix >= 2 && !strncmp(suffix, "es", 2))) {
                     free(out);
                     return strdup(src);
@@ -1558,8 +1689,15 @@ static char *es_shader_source(const char *src, int fragment) {
             }
             memcpy(o, p, (size_t)(t - p));
             o += t - p;
-            if (version == 150) o += sprintf(o, "#version 300 es\n");
-            else *o++ = '\n';
+            if ((version == 130 || version == 140 || version == 150 || version == 330) &&
+                (end - profile < 13 || strncmp(profile, "compatibility", 13))) {
+                o += sprintf(o, "#version 300 es\n");
+            } else if (version == 110 || version == 120) {
+                *o++ = '\n';
+            } else {
+                memcpy(o, t, (size_t)(end - t));
+                o += end - t;
+            }
         } else {
             if (head && t < end && strncmp(t, "#extension", 10)) {
                 head = 0;
