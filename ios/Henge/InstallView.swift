@@ -6,7 +6,9 @@ struct InstallView: View {
     @ObservedObject private var jit = JITCoordinator.shared
     @State private var jitReady = JITBootstrap.ready
     @StateObject private var display = DisplayRouter()
-    @State private var release = MacOSRelease.monterey
+    @State private var release = MacOSRelease.all.first(where: Installer.haveImage)
+        ?? MacOSRelease.all.first(where: { Installer.partSize($0) != nil })
+        ?? MacOSRelease.monterey
     @State private var name = "Mac"
     @State private var ramGB = Device.suggestedRAMGB
     @State private var performanceDisplay = true

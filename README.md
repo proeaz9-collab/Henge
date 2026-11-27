@@ -60,6 +60,13 @@ Details. It reduces Finder, Dock and window animation and pauses Spotlight index
 command restores the saved preferences and resumes indexing if the mode paused it. Either command may ask for the
 guest administrator password.
 
+## Update an installed copy
+
+This fork builds Henge 0.3.1 (102) with the original `com.henge.app` identifier. Shut down the guest Mac normally
+before updating. Install the new IPA over Henge with the same sideloader and Apple account. If you use TrollStore,
+open the TIPA in the same TrollStore installation. Keeping the app's data container keeps the virtual Macs, shared
+files and downloaded macOS images. The Install tab preselects an available download so it can be reused.
+
 ## Sharing with the Mac
 
 Do this once for each Mac: open Terminal on the Mac, then in Henge open Details and tap **Type the Set Up Command**. Press Return on the Mac, and choose Allow when macOS asks about `henge-agent` and local networks. It needs the Mac's keyboard layout to be U.S.

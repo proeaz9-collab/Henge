@@ -5,12 +5,25 @@
 # package_ipa.sh does: the sideloader (SideStore, AltStore, Impactor) re-signs it
 # with the user's own certificate and keeps the entitlements it can.
 # --trollstore strips the entitlements TrollStore bans under PPL/TXM.
+# --update-from PREVIOUS.ipa verifies the new app against an earlier archive.
 set -e
 IOS="$(cd "$(dirname "$0")/.." && pwd)"
 TROLLSTORE=false
-[ "$1" = "--trollstore" ] && TROLLSTORE=true
-OUT="${HENGE_IPA_OUT:-$HOME/Desktop/Henge.ipa}" # HENGE_IPA_OUT: somewhere else (a trial build that must not replace the one on the Desktop)
-[ "$TROLLSTORE" = true ] && OUT="$HOME/Desktop/Henge.tipa"
+PREVIOUS=
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --trollstore) TROLLSTORE=true; shift ;;
+        --update-from)
+            [ "$#" -ge 2 ] && [ -f "$2" ] || { echo "--update-from requires an existing .ipa or .tipa" >&2; exit 2; }
+            PREVIOUS="${2:A}"
+            shift 2
+            ;;
+        *) echo "Usage: $0 [--trollstore] [--update-from PREVIOUS.ipa]" >&2; exit 2 ;;
+    esac
+done
+DEFAULT_OUT="$HOME/Desktop/Henge.ipa"
+[ "$TROLLSTORE" = true ] && DEFAULT_OUT="$HOME/Desktop/Henge.tipa"
+OUT="${HENGE_IPA_OUT:-$DEFAULT_OUT}"
 [ -d "$IOS/deps/StikJIT.xcframework" ] || "$IOS/scripts/fetch_deps.sh"
 cd "$IOS"
 xcodegen generate >/dev/null
@@ -31,6 +44,9 @@ for f in "$APP/Henge" "$APP/henge-jit.js" "$APP/PlugIns/HengeJITHelper.appex/Hen
     if [ -f "$f" ]; then printf "  ok       %s\n" "${f#$APP/}"; else echo "  MISSING  ${f#$APP/}" >&2; rc=1; fi
 done
 [ $rc -eq 0 ] || { echo "==> bundle is not installable; refusing to package" >&2; exit 1; }
+if [ -n "$PREVIOUS" ]; then
+    python3 -I "$IOS/scripts/check_update_identity.py" "$APP" "$PREVIOUS"
+fi
 
 STAGE="$(mktemp -d "$DD/stage.XXXXXX")"
 trap 'rm -rf "$STAGE"' EXIT
