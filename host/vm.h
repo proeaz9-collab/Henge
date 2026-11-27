@@ -31,7 +31,7 @@ typedef struct HvVmConfig {
     size_t jit_bytes;         /* 0: 768 MB */
 } HvVmConfig;
 
-/* Returns 0, or -1 with a reason in err. */
+/* Returns 0, HV_VMAPPLE_RAM_UNAVAILABLE, or -1, with a reason in err on failure. */
 int hv_vm_create(const HvVmConfig *cfg, char *err, size_t errlen);
 /* After CPUs stop, detach backends and release the old machine. Borrowed iOS
    JIT memory stays owned by the app and can be attached to the next machine. */

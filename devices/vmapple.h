@@ -80,8 +80,10 @@ typedef struct HvVmapple {
     void (*poll)(void);      /* extra device work on the CPU thread each tick (Mac PVG) */
 } HvVmapple;
 
+enum { HV_VMAPPLE_RAM_UNAVAILABLE = -2 };
 /* Builds the machine around m and cfg->nr_cpus CPUs (cpus is an array of them). Disks may be NULL (no device then).
-   Guest RAM is reserved, not committed: pages are only used once touched. */
+   Guest RAM is reserved, not committed: pages are only used once touched. Returns HV_VMAPPLE_RAM_UNAVAILABLE
+   if guest RAM could not be mapped, or -1 for another failure. */
 int hv_vmapple_create(HvVmapple *b, HvMachine *m, HvCpu *cpus, uint64_t ram_size, HvDisk *root, HvDisk *aux,
                       const HvCfgParams *cfg, const uint8_t mac[6]);
 /* Copies a boot ROM image into the firmware region. */

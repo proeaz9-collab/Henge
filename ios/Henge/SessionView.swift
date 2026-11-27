@@ -487,6 +487,7 @@ struct SessionView: View {
             List {
                 Section(phase) {
                     LabeledContent("CPUs on", value: "\(cpusOn) of \(cpus)")
+                    if bootRAM > 0 { LabeledContent("Mac memory", value: "\(bootRAM) MB") }
                     LabeledContent("Temperature", value: Self.thermalLabel(thermalState))
                     LabeledContent("Translated blocks", value: String(format: "%.1f M/s", blocksPerSecond / 1e6))
                     LabeledContent("Network frames", value: "\(framesOut) out, \(framesIn) in")
@@ -597,6 +598,7 @@ struct SessionView: View {
         blocksPerSecond = 0
         framesOut = 0
         framesIn = 0
+        bootRAM = 0
         zoomed = false
         controlsHidden = false
         showRevealHint = false
@@ -607,14 +609,17 @@ struct SessionView: View {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
         guard !Task.isCancelled else { return }
-        UIApplication.shared.isIdleTimerDisabled = true
-        HardwareMouse.shared.start()
-        let ram = GuestMemory.prepare(mac)
-        HengeLog.log("session", "available memory \(henge_available_memory() >> 20) MB")
-        guard ram >= 1024 else {
-            error = "There is not room for this Mac's memory: it needs a few GB of free storage."
+        let minimumRAM: UInt64 = mac.ramMB >= 2048 ? 2048 : 1024
+        var ram: UInt64
+        do {
+            ram = try GuestMemory.prepare(mac, minimumMB: minimumRAM)
+        } catch let failure {
+            error = failure.localizedDescription
             return
         }
+        UIApplication.shared.isIdleTimerDisabled = true
+        HardwareMouse.shared.start()
+        HengeLog.log("session", "available memory \(henge_available_memory() >> 20) MB")
         var buffer = [CChar](repeating: 0, count: 256)
         JITBootstrap.releaseLingeringDebugger()
         Sharing.prepare()
@@ -650,7 +655,9 @@ struct SessionView: View {
         }
         InstantResume.discard(for: mac) /* used or out of date: the disk moves on from here */
         if rc != 0 {
-            rc = henge_vm_boot(mac.rom.path, mac.disk.path, mac.aux.path, mac.ecid, mac.seed, ram, Int32(cpus), &buffer, buffer.count)
+            rc = GuestMemory.start(ramMB: &ram, minimumMB: minimumRAM) { amount in
+                henge_vm_boot(mac.rom.path, mac.disk.path, mac.aux.path, mac.ecid, mac.seed, amount, Int32(cpus), &buffer, buffer.count)
+            }
         }
         if rc != 0 {
             error = String(cString: buffer)

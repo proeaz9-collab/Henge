@@ -44,16 +44,40 @@ struct VirtualMac: Identifiable, Codable, Hashable {
 /// a file beside the disk: iOS's memory limit does not count a mapped file's pages either.
 enum GuestMemory {
     /// Points the engine at the file (it is unlinked as soon as it is open) and returns the size that fits.
-    static func prepare(_ mac: VirtualMac) -> UInt64 {
+    static func prepare(_ mac: VirtualMac, minimumMB: UInt64) throws -> UInt64 {
         let file = mac.directory.appendingPathComponent("ram.tmp")
         setenv("HV_RAM_FILE", file.path, 1)
         let free = (try? mac.directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage ?? 0
         let room = free > 0 ? UInt64(max(free - (2 << 30), 0)) >> 20 : UInt64.max
         let reach = henge_largest_mapping_mb()
-        let ram = min(UInt64(mac.ramMB), room, reach > 512 ? reach - 512 : 0) / 512 * 512
-        HengeLog.log("session", "guest RAM \(ram) MB (asked \(mac.ramMB), disk room \(room), largest mapping \(reach))")
+        // Leave room for smaller mappings when possible, but try the minimum if it fits on its own.
+        let addressRoom = max(reach > 512 ? reach - 512 : 0, min(reach, minimumMB))
+        let ram = min(UInt64(max(mac.ramMB, 0)), room, addressRoom) / 512 * 512
+        HengeLog.log("session", "guest RAM \(ram) MB (asked \(mac.ramMB), minimum \(minimumMB), free storage \(free), largest mapping \(reach) MB)")
+        if ram < minimumMB {
+            let detail: String
+            if room < minimumMB {
+                let needed = ByteText.string((minimumMB + 2048) << 20)
+                detail = "Henge needs \(needed) of free storage to back this Mac's memory."
+            } else if reach < minimumMB {
+                detail = "iOS could not reserve \(minimumMB) MB for the Mac. Set Code cache to 512 MB in Henge Settings → Performance, then quit Henge, reopen it and turn on JIT."
+            } else {
+                detail = "Set the Mac's memory to at least \(minimumMB) MB."
+            }
+            throw NSError(domain: "Henge", code: 2, userInfo: [NSLocalizedDescriptionKey: detail])
+        }
         return ram
+    }
+
+    /// Only retry failures that happened before the guest started, while mapping its RAM.
+    static func start(ramMB: inout UInt64, minimumMB: UInt64, attempt: (UInt64) -> Int32) -> Int32 {
+        while true {
+            let result = attempt(ramMB)
+            guard result == Int32(HENGE_VM_RAM_UNAVAILABLE), ramMB > minimumMB else { return result }
+            ramMB -= min(512, ramMB - minimumMB)
+            HengeLog.log("session", "could not map guest RAM, retrying with \(ramMB) MB")
+        }
     }
 }
 

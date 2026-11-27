@@ -223,16 +223,18 @@ final class Installer: NSObject, ObservableObject {
         // The restore needs 2 GB, whatever the Mac is set to use afterwards, and gets at most 4 GB: the restore system
         // caches the ~15 GB it writes, so it fills all the memory it is given, and 10 GB of a 12 GB iPhone's RAM in use
         // (it is outside Henge's footprint, so iOS does not stop it) stalls the whole phone two thirds of the way through.
+        let minimumRAM: UInt64 = 2048
         var restoring = mac
-        restoring.ramMB = min(max(mac.ramMB, 2048), 4096)
-        let ram = GuestMemory.prepare(restoring)
-        guard ram >= 2048 else { throw message("Installing needs a few more GB of free storage for the Mac's memory.") }
+        restoring.ramMB = min(max(mac.ramMB, Int(minimumRAM)), 4096)
+        var ram = try GuestMemory.prepare(restoring, minimumMB: minimumRAM)
         setenv("HV_WRITE_CACHE", "0", 1) // the ~15 GB the restore writes goes straight to storage (host/disk.c); this process runs no other Mac
         let work = mac.directory.appendingPathComponent("restore", isDirectory: true)
         try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
         var buffer = [CChar](repeating: 0, count: 256)
-        let rc = henge_vm_install(mac.rom.path, mac.disk.path, mac.aux.path, mac.ecid, ipsw.path, work.path, ram, Int32(cpus),
-                                  &buffer, buffer.count)
+        let rc = GuestMemory.start(ramMB: &ram, minimumMB: minimumRAM) { amount in
+            henge_vm_install(mac.rom.path, mac.disk.path, mac.aux.path, mac.ecid, ipsw.path, work.path, amount, Int32(cpus),
+                             &buffer, buffer.count)
+        }
         if rc != 0 { throw message(String(cString: buffer)) }
         while true {
             try await Task.sleep(nanoseconds: 1_000_000_000)

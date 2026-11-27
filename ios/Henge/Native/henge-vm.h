@@ -5,14 +5,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Boot and install return this if the machine could not map its RAM. */
+enum { HENGE_VM_RAM_UNAVAILABLE = -2 };
+
 /* Builds the machine from imported files, on the JIT region the app holds
-   (henge_ios_jit_prewarm), and starts it. 0, or -1 with a reason in err. */
+   (henge_ios_jit_prewarm), and starts it. 0 on success, with a reason in err on failure. */
 int henge_vm_boot(const char *rom, const char *disk, const char *aux, uint64_t ecid, uint64_t seed, uint64_t ram_mb,
                   int cpus, char *err, size_t errlen);
 /* Installs macOS from an IPSW onto a new machine (blank disk and auxiliary
    storage): boots the ROM in DFU mode and runs the restore over its USB port,
    as Virtualization.framework's installer does. workdir is scratch space.
-   0, or -1 with a reason in err; progress below. */
+   0 on success, with a reason in err on failure; progress below. */
 int henge_vm_install(const char *rom, const char *disk, const char *aux, uint64_t ecid, const char *ipsw,
                      const char *workdir, uint64_t ram_mb, int cpus, char *err, size_t errlen);
 /* The restore's step (0 detect, 1 prepare, 2 system image, 3 verify, 4 firmware,

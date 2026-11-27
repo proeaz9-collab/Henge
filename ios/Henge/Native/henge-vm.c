@@ -94,6 +94,15 @@ static int failed_start(void) {
     return -1;
 }
 
+static int create_machine(const HvVmConfig *config, char *err, size_t errlen) {
+    int result = hv_vm_create(config, err, errlen);
+    if (result == 0) return 0;
+    failed_start();
+    if (result != HV_VMAPPLE_RAM_UNAVAILABLE) return -1;
+    snprintf(err, errlen, "iOS could not map the Mac's RAM. Set Code cache to 512 MB in Henge Settings > Performance, then quit Henge, reopen it and turn on JIT.");
+    return HENGE_VM_RAM_UNAVAILABLE;
+}
+
 static int started(char *err, size_t errlen) {
     stopped_blocks = stopped_tx = stopped_rx = 0;
     exit_reason = exit_outcome = 0;
@@ -202,7 +211,8 @@ static int boot_or_resume(const char *rom, const char *disk, const char *aux, ui
                     .jit_rx = jit->rx_addr, .jit_rw = jit->rw_addr, .jit_bytes = jit->size};
     fprintf(stderr, "henge: booting with %d CPUs, %llu MB RAM, a %zu MB JIT region\n", cpus, (unsigned long long)ram_mb,
             jit->size >> 20);
-    if (hv_vm_create(&c, err, errlen) != 0) return failed_start();
+    int result = create_machine(&c, err, errlen);
+    if (result != 0) return result;
     if (resume) {
         int restored = hv_snapshot_restore(resume, ident, err, errlen);
         /* Used once: from here the Mac runs on and its disk moves past what the file holds. */
@@ -242,7 +252,8 @@ int henge_vm_install(const char *rom, const char *disk, const char *aux, uint64_
     HvVmConfig c = {.rom = rom, .disk = disk, .aux = aux, .ecid = ecid, .ram_mb = ram_mb, .ncpus = cpus, .log = 1,
                     .installer = 1, .no_sound = 1, .jit_rx = jit->rx_addr, .jit_rw = jit->rw_addr, .jit_bytes = jit->size};
     fprintf(stderr, "henge: installing %s with %d CPUs, %llu MB RAM\n", ipsw, cpus, (unsigned long long)ram_mb);
-    if (hv_vm_create(&c, err, errlen) != 0) return failed_start();
+    int result = create_machine(&c, err, errlen);
+    if (result != 0) return result;
     install_step = 0;
     install_progress = 0;
     installer_session = 1;
