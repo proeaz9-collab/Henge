@@ -55,6 +55,11 @@ Choose 30 Hz under Settings → Performance to spend less time on drawing.
 For existing Macs, use the Screen section in that Mac's settings and restart the session. Use the **Lighter macOS**
 command in the session's Details to reduce desktop effects inside macOS.
 
+For coding sessions on a busy guest, open Terminal in macOS and use **Aggressive coding mode** in Henge's session
+Details. It reduces Finder, Dock and window animation and pauses Spotlight indexing on the guest disk. The restore
+command restores the saved preferences and resumes indexing if the mode paused it. Either command may ask for the
+guest administrator password.
+
 ## Sharing with the Mac
 
 Do this once for each Mac: open Terminal on the Mac, then in Henge open Details and tap **Type the Set Up Command**. Press Return on the Mac, and choose Allow when macOS asks about `henge-agent` and local networks. It needs the Mac's keyboard layout to be U.S.

@@ -12,6 +12,8 @@ enum Sharing {
     /// Less background work and drawing in macOS (host/share.c, lighten_script), and back.
     static let lightenCommand = "curl -s http://10.0.2.4/.henge/lighten | sh"
     static let unlightenCommand = "curl -s http://10.0.2.4/.henge/unlighten | sh"
+    static let codingModeCommand = "curl -fsS http://10.0.2.4/.henge/coding-mode | sh -s -- on"
+    static let undoCodingModeCommand = "curl -fsS http://10.0.2.4/.henge/coding-mode | sh -s -- off"
 
     /// Before a Mac starts.
     static func prepare() {

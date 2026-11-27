@@ -653,6 +653,76 @@ static const char unlighten_script[] =
     "echo 'Back as it was, apart from the wallpaper (System Settings, Wallpaper).'\n"
     "echo 'Log out and back in (or restart) for all of it to take effect.'\n";
 
+/* Opt-in through Terminal in the guest. Record each preference before changing it so a retry never
+   replaces the original value and undo can finish after an interrupted run. */
+static const char coding_mode_script[] =
+    "#!/bin/sh\n"
+    "set -eu\n"
+    "mode=${1:-}\n"
+    "case \"$mode\" in on|off) ;; *) echo 'Choose on or off.' >&2; exit 2;; esac\n"
+    "umask 077\n"
+    "state=\"$HOME/Library/Application Support/Henge/coding-mode\"\n"
+    "mkdir -p \"$state\"\n"
+    "if ! mkdir \"$state/lock\" 2>/dev/null; then\n"
+    "  echo \"Another command is running. If it was interrupted and has exited, remove the empty folder $state/lock and retry.\" >&2\n"
+    "  exit 1\n"
+    "fi\n"
+    "trap 'rmdir \"$state/lock\"' EXIT\n"
+    "trap 'exit 1' HUP INT TERM\n"
+    "pref() {\n"
+    "  domain=$1 key=$2 kind=$3 value=$4\n"
+    "  saved=\"$state/$domain.$key\"\n"
+    "  if [ \"$mode\" = on ]; then\n"
+    "    if [ ! -f \"$saved\" ]; then\n"
+    "      if old_type=$(defaults read-type \"$domain\" \"$key\" 2>/dev/null); then\n"
+    "        old_type=${old_type#Type is }\n"
+    "        case \"$old_type\" in boolean|float|integer) ;; *) echo \"Skipped $domain $key ($old_type).\"; return 0;; esac\n"
+    "        old_value=$(defaults read \"$domain\" \"$key\")\n"
+    "      else\n"
+    "        old_type=missing old_value=\n"
+    "      fi\n"
+    "      printf '%s\\n%s\\n' \"$old_type\" \"$old_value\" > \"$saved.tmp\"\n"
+    "      mv \"$saved.tmp\" \"$saved\"\n"
+    "    fi\n"
+    "    defaults write \"$domain\" \"$key\" \"-$kind\" \"$value\"\n"
+    "  elif [ -f \"$saved\" ]; then\n"
+    "    { IFS= read -r old_type; IFS= read -r old_value; } < \"$saved\"\n"
+    "    case \"$old_type\" in\n"
+    "      missing) if defaults read-type \"$domain\" \"$key\" >/dev/null 2>&1; then defaults delete \"$domain\" \"$key\"; fi;;\n"
+    "      boolean) defaults write \"$domain\" \"$key\" -bool \"$old_value\";;\n"
+    "      float) defaults write \"$domain\" \"$key\" -float \"$old_value\";;\n"
+    "      integer) defaults write \"$domain\" \"$key\" -int \"$old_value\";;\n"
+    "      *) echo \"Invalid backup: $saved\" >&2; return 1;;\n"
+    "    esac\n"
+    "    rm \"$saved\"\n"
+    "  fi\n"
+    "}\n"
+    "pref NSGlobalDomain NSAutomaticWindowAnimationsEnabled bool false\n"
+    "pref NSGlobalDomain NSWindowResizeTime float 0.001\n"
+    "pref NSGlobalDomain NSScrollAnimationEnabled bool false\n"
+    "pref com.apple.finder DisableAllAnimations bool true\n"
+    "pref com.apple.dock launchanim bool false\n"
+    "pref com.apple.dock magnification bool false\n"
+    "pref com.apple.dock show-recents bool false\n"
+    "killall Dock Finder 2>/dev/null || true\n"
+    "index=\"$state/spotlight\"\n"
+    "if [ \"$mode\" = on ]; then\n"
+    "  status=$(LC_ALL=C mdutil -s / 2>/dev/null || true)\n"
+    "  case \"$status\" in\n"
+    "    *'Indexing enabled.'*)\n"
+    "      printf '%s\\n' enabled > \"$index.tmp\"\n"
+    "      mv \"$index.tmp\" \"$index\"\n"
+    "      echo 'Pausing Spotlight indexing on the guest disk. Enter the guest administrator password if asked.'\n"
+    "      sudo mdutil -i off /;;\n"
+    "    *'Indexing disabled.'*) echo 'Spotlight indexing is already paused.';;\n"
+    "    *) echo 'Could not read Spotlight status. Desktop preferences were applied.';;\n"
+    "  esac\n"
+    "elif [ -f \"$index\" ]; then\n"
+    "  sudo mdutil -i on /\n"
+    "  rm \"$index\"\n"
+    "fi\n"
+    "echo 'Log out and back in to apply all desktop settings.'\n";
+
 static int serve_agent(Conn *c, Request *r) {
     if (body_discard(c, r) != 0) return -1;
     int fd = agent_path[0] ? open(agent_path, O_RDONLY) : -1;
@@ -717,6 +787,10 @@ static int serve_henge(Conn *c, Request *r) {
         if (body_discard(c, r) != 0) return -1;
         const char *s = what[0] == 'l' ? lighten_script : unlighten_script;
         return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", s, strlen(s));
+    }
+    if (!strcmp(what, "coding-mode") && !strcmp(r->method, "GET")) {
+        if (body_discard(c, r) != 0) return -1;
+        return respond(c, r, 200, "OK", "Content-Type: text/plain\r\n", coding_mode_script, sizeof coding_mode_script - 1);
     }
     if (!strcmp(what, "agent") && !strcmp(r->method, "GET")) return serve_agent(c, r);
     if (!strcmp(what, "clipboard") && !strcmp(r->method, "GET")) return clipboard_get(c, r);
