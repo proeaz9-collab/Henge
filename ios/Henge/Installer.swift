@@ -12,20 +12,24 @@ struct MacOSRelease: Identifiable, Hashable {
     /// (installed and set up on the Mac in phone mode: Sonoma 21 GB, Ventura 19 GB).
     var macBytes: Int64 = 24 << 30
 
-    /// The builds offered, oldest first. Apple's catalog (mesu.apple.com) only lists the newest;
-    /// these are the same images from Apple's CDN, and Apple still signs them for virtual Macs.
+    static let monterey = MacOSRelease(
+        id: "21G115", name: "macOS Monterey 12.6",
+        url: URL(string: "https://updates.cdn-apple.com/2022FallFCS/fullrestores/012-40537/0EC7C669-13E9-49FB-BD64-9EECC1D174B2/UniversalMac_12.6_21G115_Restore.ipsw")!,
+        bytes: 14_081_739_387, note: "Experimental. Henge may boot to a black screen because the desktop GPU driver is unsupported."
+    )
+
+    /// The builds offered, oldest first, from Apple's restore image CDN.
     static let all: [MacOSRelease] = [
-        /* macOS Monterey 12.6 (21G115, 2022FallFCS/fullrestores/012-40537/0EC7C669-13E9-49FB-BD64-9EECC1D174B2) installs and boots,
-           but its GPU driver (protocol 0x1f) never starts WindowServer's GPU work under Henge yet: not offered until it does. */
+        monterey,
         MacOSRelease(id: "22G120", name: "macOS Ventura 13.6",
                      url: URL(string: "https://updates.cdn-apple.com/2023FallFCS/fullrestores/042-55833/C0830847-A2F8-458F-B680-967991820931/UniversalMac_13.6_22G120_Restore.ipsw")!,
                      bytes: 12_297 << 20, note: "The smallest download (and about 35 GB in all), for devices short on storage.", macBytes: 23 << 30),
         MacOSRelease(id: "23G93", name: "macOS Sonoma 14.6.1",
                      url: URL(string: "https://updates.cdn-apple.com/2024SummerFCS/fullrestores/062-52859/932E0A8F-6644-4759-82DA-F8FA8DEA806A/UniversalMac_14.6.1_23G93_Restore.ipsw")!,
-                     bytes: 14_106 << 20, note: "A smaller download than Sequoia (and about 40 GB in all).", macBytes: 26 << 30),
+                     bytes: 14_106 << 20, note: "Recommended for development. About 40 GB to download and install.", macBytes: 26 << 30),
         MacOSRelease(id: "24G90", name: "macOS Sequoia 15.6.1",
                      url: URL(string: "https://updates.cdn-apple.com/2025SummerFCS/fullrestores/093-10809/CFD6DD38-DAF0-40DA-854F-31AAD1294C6F/UniversalMac_15.6.1_24G90_Restore.ipsw")!,
-                     bytes: 16_035 << 20, note: "Recommended: the version Henge is tested with."),
+                     bytes: 16_035 << 20, note: "The version upstream Henge tests most."),
         MacOSRelease(id: "25G83", name: "macOS Tahoe 26.6.2",
                      url: URL(string: "https://updates.cdn-apple.com/2026SummerFCS/fullrestores/140-75212/A2A24B94-1FC1-45A3-93F7-C51B02AF1F4D/UniversalMac_26.6.2_25G83_Restore.ipsw")!,
                      bytes: 18_856 << 20, note: "Installs and runs on iPhone. Its first setup is slow: creating the account can take 10 minutes."),
@@ -33,9 +37,6 @@ struct MacOSRelease: Identifiable, Hashable {
                      url: URL(string: "https://updates.cdn-apple.com/2026FallFCS/c9671975-52db-4fb5-9af2-00217169ba8d/UniversalMac_27.2_26B123_Restore.ipsw")!,
                      bytes: 24_409 << 20, note: "The newest. Installs and runs on iPhone, but it's the slowest here, and Safari's pages may stay blank."),
     ]
-
-    /// Selected in the Install tab when nothing is downloaded yet: the one Henge is tested with most.
-    static let recommended = all.first { $0.id == "24G90" } ?? all[0]
 }
 
 /// Downloads a restore image and installs it on a new virtual Mac, on the
@@ -108,7 +109,7 @@ final class Installer: NSObject, ObservableObject {
         grace = .invalid
     }
 
-    func start(_ release: MacOSRelease, name: String, ramMB: Int, cpus: Int, keepImage: Bool) {
+    func start(_ release: MacOSRelease, name: String, ramMB: Int, cpus: Int, performanceDisplay: Bool, keepImage: Bool) {
         guard !busy else { return }
         phase = .checking
         machineName = name
@@ -125,7 +126,7 @@ final class Installer: NSObject, ObservableObject {
                 HengeLog.log("install", "boot ROM ready")
                 let ipsw = try await download(release)
                 phase = .preparing
-                var mac = try prepare(name: name, ramMB: ramMB, rom: rom)
+                var mac = try prepare(name: name, ramMB: ramMB, performanceDisplay: performanceDisplay, rom: rom)
                 mac.osName = release.name
                 made = mac
                 phase = .installing
@@ -193,11 +194,12 @@ final class Installer: NSObject, ObservableObject {
 
     // MARK: The new machine
 
-    private func prepare(name: String, ramMB: Int, rom: URL) throws -> VirtualMac {
+    private func prepare(name: String, ramMB: Int, performanceDisplay: Bool, rom: URL) throws -> VirtualMac {
         // A new machine identity, as VZMacMachineIdentifier makes one: a random ECID.
         let ecid = UInt64.random(in: 1 << 40 ..< 1 << 62)
         var mac = VirtualMac(name: name, ecid: ecid, seed: 0, ramMB: ramMB, diskBytes: 64 << 30)
         (mac.screenWidth, mac.screenHeight) = Device.fittingScreen
+        mac.performanceDisplay = performanceDisplay
         let fm = FileManager.default
         try fm.createDirectory(at: mac.directory, withIntermediateDirectories: true)
         Machines.excludeFromBackup(Machines.root)
@@ -208,8 +210,7 @@ final class Installer: NSObject, ObservableObject {
         try h.truncate(atOffset: UInt64(64) << 30) // sparse: blocks are only used as macOS writes them
         try h.close()
         guard henge_make_aux(mac.aux.path) == 0 else { throw message("Cannot create the auxiliary storage.") }
-        let info: [String: Any] = ["name": name, "ecid": ecid, "seed": 0, "ramMB": ramMB]
-        try JSONSerialization.data(withJSONObject: info).write(to: mac.directory.appendingPathComponent("machine.json"))
+        try JSONEncoder().encode(MachineFile(mac)).write(to: mac.directory.appendingPathComponent("machine.json"))
         mac.diskBytes = 64 << 30
         HengeLog.log("install", "new machine \(name): ECID \(ecid), 64 GB disk")
         return mac

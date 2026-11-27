@@ -74,9 +74,13 @@ struct MacSettingsView: View {
                 .padding(17)
                 .deskCard()
 
-                if Device.fittingScreen.height != 1080 {
-                    DeskHeading("Screen")
-                    VStack(alignment: .leading, spacing: 12) {
+                DeskHeading("Screen")
+                VStack(alignment: .leading, spacing: 12) {
+                    Toggle("Performance display", isOn: Binding(get: { mac.performanceDisplay == true }, set: {
+                        mac.performanceDisplay = $0
+                        save()
+                    }))
+                    if mac.performanceDisplay != true && Device.fittingScreen.height != 1080 {
                         Picker("Screen", selection: Binding(get: {
                             if mac.isRetina { return "retina" }
                             if mac.screen.width == Device.performanceScreen.width,
@@ -95,18 +99,19 @@ struct MacSettingsView: View {
                         })) {
                             if Device.isPad {
                                 Text("Retina").tag("retina")
-                                Text("Performance").tag("performance")
+                                Text("Reduced").tag("performance")
                             }
                             Text("Fit this \(Device.name)").tag("fit")
                             Text("16:9").tag("wide")
                         }
                         .pickerStyle(.segmented)
-                        Text("\(mac.screen.width) × \(mac.screen.height). \(Device.isPad ? "Performance renders about 30% fewer pixels. " : "")Changes apply the next time this Mac starts.")
-                            .font(.system(size: 13)).foregroundStyle(Desk.dim)
                     }
-                    .padding(17)
-                    .deskCard()
+                    let refresh = mac.performanceDisplay == true ? " at \(EngineTuning.performanceDisplayHz) Hz" : ""
+                    Text("\(mac.screen.width) × \(mac.screen.height)\(refresh). Changes apply the next time this Mac starts.")
+                        .font(.system(size: 13)).foregroundStyle(Desk.dim)
                 }
+                .padding(17)
+                .deskCard()
 
                 DeskHeading("Storage")
                 VStack(spacing: 11) {

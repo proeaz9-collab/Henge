@@ -110,6 +110,8 @@ struct SettingsView: View {
                         Text("120 Hz").tag(120)
                     }
                     .pickerStyle(.segmented)
+                    Text("Macs with Performance display enabled use \(EngineTuning.performanceDisplayHz) Hz.")
+                        .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Faster disk writes", isOn: $fastFlush)
                     Toggle("Quicker wake from idle", isOn: $wfiSpin)
                     Toggle("Superblocks (experimental)", isOn: $superblocks)

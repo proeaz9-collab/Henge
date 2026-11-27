@@ -6,9 +6,10 @@ struct InstallView: View {
     @ObservedObject private var jit = JITCoordinator.shared
     @State private var jitReady = JITBootstrap.ready
     @StateObject private var display = DisplayRouter()
-    @State private var release = MacOSRelease.all.first(where: Installer.haveImage) ?? MacOSRelease.recommended
+    @State private var release = MacOSRelease.monterey
     @State private var name = "Mac"
     @State private var ramGB = Device.suggestedRAMGB
+    @State private var performanceDisplay = true
     @State private var deleteAfter = false
     @State private var refresh = 0 // redraws the list when a download is deleted
     @State private var details = false
@@ -111,6 +112,17 @@ struct InstallView: View {
                     .padding(.bottom, 10)
             }
             Rectangle().fill(Desk.hairline).frame(height: 0.5)
+            Toggle("Performance display", isOn: $performanceDisplay)
+                .font(.system(size: 16))
+                .padding(.horizontal, 17)
+                .padding(.vertical, 10)
+            Text("Uses a \(Device.performanceScreen.width)-pixel-wide desktop at \(EngineTuning.performanceDisplayHz) Hz to leave more resources for apps.")
+                .font(.system(size: 13))
+                .foregroundStyle(Desk.dim)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 17)
+                .padding(.bottom, 10)
+            Rectangle().fill(Desk.hairline).frame(height: 0.5)
             Toggle("Delete the download after", isOn: $deleteAfter)
                 .font(.system(size: 16))
                 .padding(.horizontal, 17)
@@ -119,7 +131,8 @@ struct InstallView: View {
         .deskCard()
 
         Button(Installer.haveImage(release) ? "Install" : "Download and Install") {
-            installer.start(release, name: name.isEmpty ? "Mac" : name, ramMB: ramGB * 1024, cpus: cpus, keepImage: !deleteAfter)
+            installer.start(release, name: name.isEmpty ? "Mac" : name, ramMB: ramGB * 1024, cpus: cpus,
+                            performanceDisplay: performanceDisplay, keepImage: !deleteAfter)
         }
         .buttonStyle(DeskButtonStyle(enabled: jitReady && !Device.chipTooOld))
         .disabled(!jitReady || Device.chipTooOld)

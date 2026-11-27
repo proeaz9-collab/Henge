@@ -18,14 +18,19 @@ struct VirtualMac: Identifiable, Codable, Hashable {
     var screenHeight: Int?
     /// m4 fork: the iPad's own panel at Retina density. On by default on iPad, for Macs that never chose.
     var retina: Bool?
+    /// Use the smaller guest display at 30 Hz. Older Macs keep their stored screen settings.
+    var performanceDisplay: Bool?
     /// About This Mac reports the device Henge runs on (its name and chip) instead of the
     /// virtual Mac. nil/false: the vmapple identity. Applied at the next boot.
     var reportHostIdentity: Bool?
     /// With reportHostIdentity: also report the device's model identifier (hw.model).
     /// Experimental — it may bring the device's icon, and may confuse macOS.
     var reportHostModelID: Bool?
-    var isRetina: Bool { Device.isPad && (retina ?? false) }
-    var screen: (width: Int, height: Int) { isRetina ? Device.retinaScreen : (screenWidth ?? 1920, screenHeight ?? 1080) }
+    var isRetina: Bool { performanceDisplay != true && Device.isPad && (retina ?? false) }
+    var screen: (width: Int, height: Int) {
+        if performanceDisplay == true { return Device.performanceScreen }
+        return isRetina ? Device.retinaScreen : (screenWidth ?? 1920, screenHeight ?? 1080)
+    }
     var aspect: CGFloat { CGFloat(screen.width) / CGFloat(screen.height) }
 
     var directory: URL { Machines.directory(for: id) }
@@ -53,11 +58,20 @@ enum GuestMemory {
 }
 
 /// machine.json in an exported folder (tools/export_ios.sh writes it).
-private struct MachineFile: Codable {
+struct MachineFile: Codable {
     var name: String?
     var ecid: UInt64
     var seed: UInt64?
     var ramMB: Int?
+    var performanceDisplay: Bool?
+
+    init(_ mac: VirtualMac) {
+        name = mac.name
+        ecid = mac.ecid
+        seed = mac.seed
+        ramMB = mac.ramMB
+        performanceDisplay = mac.performanceDisplay
+    }
 }
 
 @MainActor
@@ -126,6 +140,7 @@ final class Machines: ObservableObject {
                 let os = (try? String(contentsOf: marker, encoding: .utf8))?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                 mac.osName = os.isEmpty ? nil : os
                 (mac.screenWidth, mac.screenHeight) = Device.fittingScreen
+                mac.performanceDisplay = info.performanceDisplay
                 all.append(mac)
                 save()
                 try? fm.removeItem(at: item.appendingPathComponent("restore"))
@@ -175,6 +190,7 @@ final class Machines: ObservableObject {
             guard missing.isEmpty, Self.hasDisk(folder) else { throw message("The folder is missing \((missing + (Self.hasDisk(folder) ? [] : ["disk.img"])).joined(separator: ", ")).") }
             var mac = VirtualMac(name: info.name ?? folder.lastPathComponent, ecid: info.ecid, seed: info.seed ?? 0,
                                  ramMB: info.ramMB ?? 2048, diskBytes: 0)
+            mac.performanceDisplay = info.performanceDisplay
             importing = mac.name
             unpacked = 0
             let dest = mac.directory
@@ -253,8 +269,7 @@ final class Machines: ObservableObject {
         do {
             try fm.copyItem(at: mac.rom, to: partial.appendingPathComponent("AVPBooter.vmapple2.bin"))
             try fm.copyItem(at: mac.aux, to: partial.appendingPathComponent("auxiliary.bin"))
-            let info: [String: Any] = ["name": mac.name, "ecid": mac.ecid, "seed": mac.seed, "ramMB": mac.ramMB]
-            try JSONSerialization.data(withJSONObject: info).write(to: partial.appendingPathComponent("machine.json"))
+            try JSONEncoder().encode(MachineFile(mac)).write(to: partial.appendingPathComponent("machine.json"))
             let source = mac.disk.path, target = partial.appendingPathComponent(Self.packedDisk).path
             let ok = await Task.detached { () -> Bool in
                 hv_sparse_pack_progress(source, target, { done, total, _ in

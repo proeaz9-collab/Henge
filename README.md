@@ -42,7 +42,16 @@ Sideload `Henge.ipa` from [Releases](https://github.com/Leviidev/Henge/releases)
 - **Storage:** about 43 GB free for macOS Sequoia. That's 17 GB for the download, which you can delete afterwards, and 26 GB for the Mac.
 - **Memory:** a Mac gets 4, 6 or 8 GB. Sign Henge with the increased memory limit entitlement if your certificate has it.
 
-Then open the Install tab, pick macOS Sequoia 15.6.1, and keep Henge open with the device plugged in. Tahoe 26.6.2 and macOS 27.2 are offered too: both install and run on an iPhone 17 Pro, though Tahoe's first setup is slow and macOS 27 is the slowest (Safari's pages may stay blank on it). Sonoma 14.6.1 and Ventura 13.6 are smaller downloads (14.1 and 12.3 GB) for devices short on storage: they install, set up, and run Safari (both tested on an iPhone 17 Pro). Monterey isn't offered yet: it installs, but its desktop never appears.
+Open the Install tab and keep Henge open with the device plugged in. This fork selects the experimental
+macOS Monterey 12.6 build (21G115) by default. Henge may boot it to a black screen because its virtual GPU
+doesn't yet support Monterey's driver.
+Sonoma and Ventura 13.6 are smaller downloads (14.1 and 12.3 GB) that have both been tested on an iPhone 17 Pro.
+Sequoia 15.6.1 is the version upstream Henge tests most. Tahoe 26.6.2 and macOS 27.2 also run on an iPhone 17 Pro,
+though Tahoe's first setup is slow and macOS 27 is the slowest (Safari's pages may stay blank on it).
+
+**Performance display** is enabled for new Macs in this fork. It uses a 1600-pixel-wide desktop at 30 Hz.
+For existing Macs, use the Screen section in that Mac's settings and restart the session. Use the **Lighter macOS**
+command in the session's Details to reduce desktop effects inside macOS.
 
 ## Sharing with the Mac
 
