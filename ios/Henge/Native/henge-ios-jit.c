@@ -520,7 +520,7 @@ static HengeDualMapping henge_ios_jit_allocate_real(size_t bytes);
  *   0x78-0x7C  Oilpan's unused lower half: V8's 8 GB at 0x78, the JIT region's writable view at 0x7A (not held,
  *              2.5 GB after it free for everything else), V8's TrustedRange at 0x7B (held)
  *   0x7C-0x80  Oilpan's upper half (its 32 GB reservation, aligned to 32, only uses this)
- * Let go when QEMU starts.
+ * Give the virtual Mac this room before it measures how much RAM fits.
  */
 #define HENGE_HIGH_BASE 0x7000000000ull
 #define HENGE_JIT_VIEW_AT 0x7A00000000ull
@@ -530,8 +530,11 @@ static const struct { uint64_t at, bytes; } g_high_parts[3] = {
 };
 static vm_address_t g_high_hold[3];
 static bool g_high_hold_given;
+static bool g_high_hold_released;
+static pthread_mutex_t g_high_hold_lock = PTHREAD_MUTEX_INITIALIZER;
 
-static void henge_ios_hold_high(void)
+/* The caller holds g_high_hold_lock. */
+static void henge_ios_hold_high_locked(void)
 {
     for (int i = 0; i < 3; i++) {
         if (g_high_hold[i]) continue;
@@ -546,21 +549,41 @@ static void henge_ios_hold_high(void)
     }
 }
 
-static void henge_ios_release_high_hold(void)
+void henge_ios_release_high_hold(void)
 {
-    if (g_high_hold_given) return;
-    for (int i = 0; i < 3; i++)
-        if (g_high_hold[i]) {
-            vm_deallocate(mach_task_self(), g_high_hold[i], (vm_size_t)g_high_parts[i].bytes);
-            g_high_hold[i] = 0;
+    pthread_mutex_lock(&g_high_hold_lock);
+    uint64_t released = 0;
+    if (!g_high_hold_given) {
+        for (int i = 0; i < 3; i++) {
+            if (!g_high_hold[i]) continue;
+            kern_return_t kr = vm_deallocate(mach_task_self(), g_high_hold[i], (vm_size_t)g_high_parts[i].bytes);
+            if (kr == KERN_SUCCESS) {
+                released += g_high_parts[i].bytes;
+                g_high_hold[i] = 0;
+            } else {
+                HENGE_LOG("could not release address space at %#lx: %s", (unsigned long)g_high_hold[i], mach_error_string(kr));
+            }
         }
+        if (released) g_high_hold_released = true;
+    }
+    pthread_mutex_unlock(&g_high_hold_lock);
+    if (released) HENGE_LOG("released %llu GiB of Mac Apps address space before mapping guest RAM", (unsigned long long)(released >> 30));
 }
 
 /* The held blocks, once, for the translation layer to place large reservations in (they stay held: those are mapped
    over them). Returns how many (0 if none). */
 HENGE_EXPORT int henge_ios_take_high_room(void **base, size_t *bytes)
 {
-    if (g_high_hold_given) return 0;
+    pthread_mutex_lock(&g_high_hold_lock);
+    if (g_high_hold_given) {
+        pthread_mutex_unlock(&g_high_hold_lock);
+        return 0;
+    }
+    if (g_high_hold_released) {
+        /* A Mac App can run after the virtual Mac shuts down. Reclaim any slots still free. */
+        henge_ios_hold_high_locked();
+        g_high_hold_released = false;
+    }
     int n = 0;
     for (int i = 0; i < 3; i++)
         if (g_high_hold[i]) {
@@ -569,6 +592,7 @@ HENGE_EXPORT int henge_ios_take_high_room(void **base, size_t *bytes)
             n++;
         }
     g_high_hold_given = n > 0;
+    pthread_mutex_unlock(&g_high_hold_lock);
     return n;
 }
 
@@ -581,7 +605,9 @@ HENGE_EXPORT bool henge_ios_jit_prewarm(size_t bytes)
         return henge_prewarmed.rw_addr != NULL;
     }
     henge_prewarm_done = true;
-    henge_ios_hold_high();
+    pthread_mutex_lock(&g_high_hold_lock);
+    henge_ios_hold_high_locked();
+    pthread_mutex_unlock(&g_high_hold_lock);
     henge_prewarmed = henge_ios_jit_allocate_real(bytes);
     fprintf(stderr, "[henge-jit] prewarm %s: %zu bytes\n",
             henge_prewarmed.rw_addr ? "OK" : "FAILED", bytes);
@@ -771,10 +797,14 @@ static HengeDualMapping henge_ios_jit_allocate_real(size_t bytes)
                           mach_task_self(), (vm_address_t)rx, /*copy=*/FALSE, &cur_prot, &max_prot, VM_INHERIT_NONE);
         }
     }
-    if (kr != KERN_SUCCESS && g_high_hold[0]) {
-        rw = (vm_address_t)HENGE_JIT_VIEW_AT; /* in the room's unheld middle, where Oilpan's lower half goes unused */
-        kr = vm_remap(mach_task_self(), &rw, (vm_size_t)bytes, 0, VM_FLAGS_FIXED, mach_task_self(), (vm_address_t)rx, FALSE,
-                      &cur_prot, &max_prot, VM_INHERIT_NONE);
+    if (kr != KERN_SUCCESS) {
+        pthread_mutex_lock(&g_high_hold_lock);
+        if (g_high_hold[0]) {
+            rw = (vm_address_t)HENGE_JIT_VIEW_AT; /* in the room's unheld middle, where Oilpan's lower half goes unused */
+            kr = vm_remap(mach_task_self(), &rw, (vm_size_t)bytes, 0, VM_FLAGS_FIXED, mach_task_self(), (vm_address_t)rx, FALSE,
+                          &cur_prot, &max_prot, VM_INHERIT_NONE);
+        }
+        pthread_mutex_unlock(&g_high_hold_lock);
     }
     if (kr != KERN_SUCCESS) {
         HENGE_LOG("#%llu: no free space within 2 GiB of rx=%p for the writable view: placing it anywhere", (unsigned long long)n, rx);
@@ -999,6 +1029,7 @@ HengeDualMapping henge_ios_jit_allocate(size_t bytes)
     return henge_ios_jit_allocate_real(bytes);
 }
 int henge_ios_take_high_room(void **base, size_t *bytes) { (void)base, (void)bytes; return 0; }
+void henge_ios_release_high_hold(void) {}
 bool henge_ios_jit_prewarm(size_t bytes) { (void)bytes; return false; }
 bool henge_ios_jit_prewarm_self(size_t bytes) { (void)bytes; return false; }
 bool henge_ios_jit_reserve_bottom(size_t end) { (void)end; return true; }

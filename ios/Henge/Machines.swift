@@ -50,7 +50,7 @@ enum GuestMemory {
         let free = (try? mac.directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
             .volumeAvailableCapacityForImportantUsage ?? 0
         let room = free > 0 ? UInt64(max(free - (2 << 30), 0)) >> 20 : UInt64.max
-        let reach = henge_largest_mapping_mb()
+        let reach = henge_vm_prepare_ram_mapping_mb()
         // Leave room for smaller mappings when possible, but try the minimum if it fits on its own.
         let addressRoom = max(reach > 512 ? reach - 512 : 0, min(reach, minimumMB))
         let ram = min(UInt64(max(mac.ramMB, 0)), room, addressRoom) / 512 * 512
