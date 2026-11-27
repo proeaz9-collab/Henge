@@ -153,17 +153,24 @@ static int send_all(int fd, const void *p, size_t n) {
 }
 
 static ssize_t conn_read(Conn *c, void *out, size_t n) {
-    if (c->at < c->have) {
-        size_t take = c->have - c->at < n ? c->have - c->at : n;
-        memcpy(out, c->buf + c->at, take);
-        c->at += take;
-        return (ssize_t)take;
+    if (!n) return 0;
+    if (c->at == c->have) {
+        /* Headers and chunk sizes ask for one byte at a time. Read ahead once and
+           keep the rest for the body or the next request. Large bodies can bypass the buffer. */
+        int direct = n >= sizeof c->buf;
+        ssize_t got;
+        do {
+            got = recv(c->fd, direct ? out : c->buf, direct ? n : sizeof c->buf, 0);
+        } while (got < 0 && errno == EINTR);
+        if (direct || got <= 0) return got;
+        c->at = 0;
+        c->have = (size_t)got;
     }
-    for (;;) {
-        ssize_t r = recv(c->fd, out, n, 0);
-        if (r < 0 && errno == EINTR) continue;
-        return r;
-    }
+    size_t available = c->have - c->at;
+    size_t take = n < available ? n : available;
+    memcpy(out, c->buf + c->at, take);
+    c->at += take;
+    return (ssize_t)take;
 }
 
 /* A line of a chunked body's framing. */
