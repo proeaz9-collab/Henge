@@ -18,7 +18,7 @@ struct VirtualMac: Identifiable, Codable, Hashable {
     var screenHeight: Int?
     /// m4 fork: the iPad's own panel at Retina density. On by default on iPad, for Macs that never chose.
     var retina: Bool?
-    /// Use the smaller guest display at 30 Hz. Older Macs keep their stored screen settings.
+    /// Use the smaller guest display.
     var performanceDisplay: Bool?
     /// About This Mac reports the device Henge runs on (its name and chip) instead of the
     /// virtual Mac. nil/false: the vmapple identity. Applied at the next boot.

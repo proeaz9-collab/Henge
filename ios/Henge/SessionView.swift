@@ -21,6 +21,7 @@ struct SessionView: View {
     @State private var started = Date()
     @State private var thermalState = ProcessInfo.processInfo.thermalState
     @State private var bootRAM: UInt64 = 0 /* what the Mac was started with, which a save is for */
+    @State private var bootRefreshRate = EngineTuning.maximumRefreshRate
     @AppStorage("henge.cpus") private var cpus = 4
     @AppStorage("henge.matchScreenColors") private var matchScreenColors = true
     @AppStorage("henge.display.brightness") private var screenBrightness = 1.0
@@ -185,7 +186,9 @@ struct SessionView: View {
             HardwareMouse.shared.releaseButtons()
             VolumeClicks.shared.releaseButtons()
             if phase == .inactive { InstantResume.pause() }
-            if phase == .background && bootRAM > 0 { InstantResume.suspend(mac, ramMB: bootRAM, cpus: cpus) }
+            if phase == .background && bootRAM > 0 {
+                InstantResume.suspend(mac, ramMB: bootRAM, cpus: cpus, refreshRate: bootRefreshRate)
+            }
         }
         .onChange(of: showDetails) { showing in
             if showing { HardwareKeys.releaseAll(); StickyKeys.shared.releaseAll() }
@@ -597,14 +600,14 @@ struct SessionView: View {
         var buffer = [CChar](repeating: 0, count: 256)
         JITBootstrap.releaseLingeringDebugger()
         Sharing.prepare()
-        EngineTuning.apply(performanceDisplay: mac.performanceDisplay == true)
+        let refreshRate = EngineTuning.apply()
         henge_vm_set_display(UInt32(mac.screen.width), UInt32(mac.screen.height))
         if mac.isRetina {
             henge_vm_set_display_mm(UInt32(Device.retinaMM.width), UInt32(Device.retinaMM.height))
         } else {
             henge_vm_set_display_mm(0, 0)
         }
-        HengeLog.log("session", "screen \(mac.screen.width)x\(mac.screen.height) retina \(mac.isRetina)")
+        HengeLog.log("session", "screen \(mac.screen.width)x\(mac.screen.height) at \(refreshRate) Hz, retina \(mac.isRetina)")
         if mac.reportHostIdentity == true {
             let modelID = Device.snappedModelIdentifier(forOS: mac.osName)
             henge_vm_set_identity(Device.chipName, Device.marketingName,
@@ -614,11 +617,12 @@ struct SessionView: View {
             henge_vm_set_identity(nil, nil, nil)
         }
         var rc: Int32 = -1
-        if InstantResume.enabled, let at = InstantResume.saved(for: mac, ramMB: ram, cpus: cpus) {
+        if InstantResume.enabled, let at = InstantResume.saved(for: mac, ramMB: ram, cpus: cpus, refreshRate: refreshRate) {
             HengeLog.log("resume", "picking up the Mac saved \(Int(Date().timeIntervalSince(at))) s ago")
             let t0 = Date()
+            let id = InstantResume.ident(for: mac, ramMB: ram, cpus: cpus, refreshRate: refreshRate)
             rc = henge_vm_resume(mac.rom.path, mac.disk.path, mac.aux.path, mac.ecid, mac.seed, ram, Int32(cpus),
-                                 InstantResume.file(for: mac).path, InstantResume.ident(for: mac, ramMB: ram, cpus: cpus), &buffer, buffer.count)
+                                 InstantResume.file(for: mac).path, id, &buffer, buffer.count)
             if rc == 0 {
                 HengeLog.log("resume", String(format: "resumed in %.1f s", Date().timeIntervalSince(t0)))
             } else {
@@ -635,6 +639,7 @@ struct SessionView: View {
             return
         }
         bootRAM = ram
+        bootRefreshRate = refreshRate
         started = Date()
         var used = mac
         used.lastUsed = started

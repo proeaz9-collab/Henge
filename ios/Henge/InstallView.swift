@@ -116,7 +116,7 @@ struct InstallView: View {
                 .font(.system(size: 16))
                 .padding(.horizontal, 17)
                 .padding(.vertical, 10)
-            Text("Uses a \(Device.performanceScreen.width)-pixel-wide desktop at \(EngineTuning.performanceDisplayHz) Hz to leave more resources for apps.")
+            Text("Uses a \(Device.performanceScreen.width)-pixel-wide desktop to leave more resources for apps.")
                 .font(.system(size: 13))
                 .foregroundStyle(Desk.dim)
                 .frame(maxWidth: .infinity, alignment: .leading)

@@ -16,21 +16,21 @@ enum InstantResume {
 
     /// What a saved Mac is for: this build of Henge (a restored machine must meet the code that saved it), the Mac,
     /// and what it was started with. The engine adds the disk's own identity.
-    static func ident(for mac: VirtualMac, ramMB: UInt64, cpus: Int) -> String {
+    static func ident(for mac: VirtualMac, ramMB: UInt64, cpus: Int, refreshRate: Int) -> String {
         let info = Bundle.main.infoDictionary ?? [:]
         let version = info["CFBundleShortVersionString"] as? String ?? "?"
         let build = info["CFBundleVersion"] as? String ?? "?"
         let commit = info["HengeBuildCommit"] as? String ?? "unstamped"
         let stamp = info["HengeBuildDate"] as? String ?? "?"
         return "Henge \(version) (\(build)) \(commit) \(stamp) mac \(mac.id.uuidString) ram \(ramMB) cpus \(cpus) "
-            + "screen \(mac.screen.width)x\(mac.screen.height) retina \(mac.isRetina)"
-            + (mac.performanceDisplay == true ? " performance display" : "")
+            + "screen \(mac.screen.width)x\(mac.screen.height) retina \(mac.isRetina) refresh \(refreshRate)"
     }
 
     /// A whole saved Mac for these settings, and when it was saved.
-    static func saved(for mac: VirtualMac, ramMB: UInt64, cpus: Int) -> Date? {
+    static func saved(for mac: VirtualMac, ramMB: UInt64, cpus: Int, refreshRate: Int) -> Date? {
         var at: Int64 = 0
-        guard henge_vm_saved_ok(file(for: mac).path, ident(for: mac, ramMB: ramMB, cpus: cpus), nil, &at) == 0 else { return nil }
+        let id = ident(for: mac, ramMB: ramMB, cpus: cpus, refreshRate: refreshRate)
+        guard henge_vm_saved_ok(file(for: mac).path, id, nil, &at) == 0 else { return nil }
         return Date(timeIntervalSince1970: TimeInterval(at))
     }
 
@@ -54,9 +54,9 @@ enum InstantResume {
     }
 
     /// Henge is in the background: write the paused Mac out, in case iOS closes Henge. It stays paused.
-    static func suspend(_ mac: VirtualMac, ramMB: UInt64, cpus: Int) {
+    static func suspend(_ mac: VirtualMac, ramMB: UInt64, cpus: Int, refreshRate: Int) {
         guard enabled, henge_vm_state() == 1 || henge_vm_state() == 4 else { return }
-        let path = file(for: mac).path, id = ident(for: mac, ramMB: ramMB, cpus: cpus)
+        let path = file(for: mac).path, id = ident(for: mac, ramMB: ramMB, cpus: cpus, refreshRate: refreshRate)
         var task = UIBackgroundTaskIdentifier.invalid
         task = UIApplication.shared.beginBackgroundTask(withName: "Henge save") {
             UIApplication.shared.endBackgroundTask(task)

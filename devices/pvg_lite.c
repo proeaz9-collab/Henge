@@ -32,6 +32,7 @@
 
 #include <unistd.h>
 #include <CoreFoundation/CoreFoundation.h>
+#include <TargetConditionals.h>
 #include <os/lock.h>
 #include <stdatomic.h>
 #include "pvg_lite.h"
@@ -172,6 +173,10 @@ void hv_pvg_lite_set_size_mm(uint32_t width_mm, uint32_t height_mm) {
 void hv_pvg_lite_set_mode(uint32_t width, uint32_t height) {
     display_w = width;
     display_h = height;
+}
+
+uint32_t hv_pvg_lite_display_hz(const HvPvgLite *p) {
+    return p->display_hz;
 }
 
 static void display_set_page(HvPvgLite *p, uint64_t pa) {
@@ -797,6 +802,9 @@ HvPvgLite *hv_pvg_lite_create(HvMachine *m, HvGic *gic, uint64_t gfx_pa, uint64_
     const char *hz = getenv("HV_HZ");
     long rate = hz ? strtol(hz, NULL, 10) : 0;
     p->display_hz = rate > 0 && rate <= UINT16_MAX ? (uint32_t)rate : 60;
+#if TARGET_OS_IPHONE
+    if (p->display_hz > 60) p->display_hz = 60;
+#endif
     const char *enable_vblank = getenv("HV_PVG_VBLANK");
     if (enable_vblank && atoi(enable_vblank)) p->vblank_period = 24000000ull / p->display_hz;
     hv_machine_add_mmio(m, gfx_pa, 0x10000, p, gfx_read, gfx_write, "gfx");

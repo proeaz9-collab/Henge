@@ -106,8 +106,7 @@ struct MacSettingsView: View {
                         }
                         .pickerStyle(.segmented)
                     }
-                    let refresh = mac.performanceDisplay == true ? " at \(EngineTuning.performanceDisplayHz) Hz" : ""
-                    Text("\(mac.screen.width) × \(mac.screen.height)\(refresh). Changes apply the next time this Mac starts.")
+                    Text("\(mac.screen.width) × \(mac.screen.height). Changes apply the next time this Mac starts.")
                         .font(.system(size: 13)).foregroundStyle(Desk.dim)
                 }
                 .padding(17)

@@ -10,7 +10,7 @@ struct SettingsView: View {
     @AppStorage(VolumeClicks.modeKey) private var volumeMode = VolumeClicks.Mode.delayHold
     @AppStorage(VolumeClicks.swapKey) private var swapButtons = false
     @AppStorage(PhysicalMouseButtons.swapKey) private var swapMouseButtons = false
-    @AppStorage(EngineTuning.refreshKey) private var refreshRate = 60
+    @AppStorage(EngineTuning.refreshKey) private var refreshRate = EngineTuning.maximumRefreshRate
     @AppStorage(EngineTuning.fastFlushKey) private var fastFlush = true
     @AppStorage(EngineTuning.wfiSpinKey) private var wfiSpin = false
     @AppStorage(EngineTuning.superblocksKey) private var superblocks = false
@@ -104,14 +104,14 @@ struct SettingsView: View {
                     .listRowBackground(Desk.card)
                 }
                 Section("Performance") {
-                    Picker("Mac refresh rate", selection: $refreshRate) {
-                        Text("30 Hz").tag(30)
-                        Text("60 Hz").tag(60)
-                        Text("120 Hz").tag(120)
+                    Picker("Mac refresh rate", selection: Binding(
+                        get: { EngineTuning.refreshSelection(refreshRate) },
+                        set: { refreshRate = $0 }
+                    )) {
+                        Text("30 Hz").tag(EngineTuning.reducedRefreshRate)
+                        Text("60 Hz").tag(EngineTuning.maximumRefreshRate)
                     }
                     .pickerStyle(.segmented)
-                    Text("Macs with Performance display enabled use \(EngineTuning.performanceDisplayHz) Hz.")
-                        .font(.footnote).foregroundStyle(.secondary)
                     Toggle("Faster disk writes", isOn: $fastFlush)
                     Toggle("Quicker wake from idle", isOn: $wfiSpin)
                     Toggle("Superblocks (experimental)", isOn: $superblocks)

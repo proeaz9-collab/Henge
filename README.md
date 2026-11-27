@@ -49,7 +49,9 @@ Sonoma and Ventura 13.6 are smaller downloads (14.1 and 12.3 GB) that have both 
 Sequoia 15.6.1 is the version upstream Henge tests most. Tahoe 26.6.2 and macOS 27.2 also run on an iPhone 17 Pro,
 though Tahoe's first setup is slow and macOS 27 is the slowest (Safari's pages may stay blank on it).
 
-**Performance display** is enabled for new Macs in this fork. It uses a 1600-pixel-wide desktop at 30 Hz.
+**Performance display** is enabled for new Macs in this fork. It uses a 1600-pixel-wide desktop.
+The guest display defaults to 60 Hz, and Henge combines excess screen updates before drawing them.
+Choose 30 Hz under Settings → Performance to spend less time on drawing.
 For existing Macs, use the Screen section in that Mac's settings and restart the session. Use the **Lighter macOS**
 command in the session's Details to reduce desktop effects inside macOS.
 

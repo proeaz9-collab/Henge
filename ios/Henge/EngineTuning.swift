@@ -1,30 +1,32 @@
 import Foundation
 
 /// Engine settings, without a rebuild. Defaults below, then the Performance settings,
-/// then Documents/henge-env.txt (KEY=VALUE per line, # comments; {Documents} in a value is that folder) overrides them all.
+/// then Documents/henge-env.txt (KEY=VALUE per line, # comments; {Documents} in a value is that folder).
+/// The guest refresh rate is capped at 60 Hz even with an override.
 /// Applied at launch and again before each Mac starts, so changes need no relaunch.
 enum EngineTuning {
     static let refreshKey = "henge.perf.hz"
     static let superblocksKey = "henge.perf.superblocks"
     static let wfiSpinKey = "henge.perf.wfiSpin"
     static let fastFlushKey = "henge.perf.fastFlush"
-    static let performanceDisplayHz = 30
+    static let maximumRefreshRate = 60
+    static let reducedRefreshRate = 30
 
     static let defaults: [String: String] = [
-        // 60, not 120: every frame macOS draws is emulated and replayed, so 120 Hz
-        // halves the CPU left for apps for animation few will notice.
-        "HV_HZ": "60",         // the refresh rate macOS is told its display has
         "HV_WFI_SPIN": "0",    // microseconds an idle CPU watches for work before sleeping
         "HV_FLUSH": "2",       // disk flush: F_BARRIERFSYNC, ordered but without a full fsync
         "HV_STATS": "10",      // seconds between engine stats lines in the log; 0 = off
     ]
 
-    static func apply(performanceDisplay: Bool = false) {
+    static func refreshSelection(_ value: Int) -> Int {
+        value == reducedRefreshRate ? reducedRefreshRate : maximumRefreshRate
+    }
+
+    @discardableResult
+    static func apply() -> Int {
         var env = defaults
         let d = UserDefaults.standard
-        let refreshRate = d.integer(forKey: refreshKey)
-        if performanceDisplay { env["HV_HZ"] = String(performanceDisplayHz) }
-        else if [30, 120].contains(refreshRate) { env["HV_HZ"] = String(refreshRate) }
+        let selectedRate = refreshSelection(d.integer(forKey: refreshKey))
         if d.bool(forKey: superblocksKey) { env["HV_SUPERBLOCKS"] = "1" } else { unsetenv("HV_SUPERBLOCKS") }
         if d.bool(forKey: wfiSpinKey) { env["HV_WFI_SPIN"] = "50" }
         if d.object(forKey: fastFlushKey) as? Bool == false { env["HV_FLUSH"] = "0" }
@@ -42,9 +44,13 @@ enum EngineTuning {
                     .trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "{Documents}", with: docs.path)
             }
         }
+        let overrideRate = env["HV_HZ"].flatMap(Int.init) ?? 0
+        let refreshRate = overrideRate > 0 ? min(overrideRate, maximumRefreshRate) : selectedRate
+        env["HV_HZ"] = String(refreshRate)
         for (k, v) in env.sorted(by: { $0.key < $1.key }) {
             setenv(k, v, 1)
             HengeLog.log("tuning", "\(k)=\(v)")
         }
+        return refreshRate
     }
 }
