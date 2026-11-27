@@ -38,6 +38,16 @@ jobs:
         with:
           path: Henge
 
+      - name: Verify the native CPU engine
+        working-directory: Henge
+        run: |
+          set -e
+          make -j2 build/test_jit build/test_shutdown build/test_bench
+          ulimit -s 65520
+          build/test_jit
+          build/test_shutdown
+          build/test_bench
+
       # fetch_deps.sh copies prebuilt pieces out of a BUILT Husk checkout:
       # StikJIT.xcframework (vendored in Husk's repo, comes with checkout),
       # libhusk_rppairing.a (scripts/build_rppairing_ios.sh) and the

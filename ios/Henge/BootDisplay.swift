@@ -73,9 +73,11 @@ struct BootDisplay: View {
         var px: UnsafePointer<UInt8>?
         var w: Int32 = 0, h: Int32 = 0, stride: Int32 = 0
         guard henge_vm_boot_display(&px, &w, &h, &stride) == 0, let px else { return nil }
-        defer { henge_vm_free_display(px) }
         let bytes = Int(stride) * Int(h)
-        let data = Data(bytes: px, count: bytes) // a copy: the guest keeps drawing
+        // The bridge already made an owned copy while the guest kept drawing.
+        let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: px), count: bytes, deallocator: .custom { pixels, _ in
+            henge_vm_free_display(pixels.assumingMemoryBound(to: UInt8.self))
+        })
         guard let provider = CGDataProvider(data: data as CFData) else { return nil }
         let info = CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)
         return CGImage(width: Int(w), height: Int(h), bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: Int(stride),

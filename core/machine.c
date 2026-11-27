@@ -59,6 +59,13 @@ int hv_machine_init_jit(HvMachine *m, void *rx, void *rw, size_t jit_bytes) {
     return init_rest(m);
 }
 
+uint64_t hv_machine_block_count(const HvMachine *m) {
+    uint64_t blocks = 0;
+    for (int i = 0; i < HV_MAX_CPUS; i++)
+        blocks += __atomic_load_n(&m->percpu[i].dispatched_blocks, __ATOMIC_RELAXED);
+    return blocks;
+}
+
 static int init_rest(HvMachine *m) {
     pthread_mutex_init(&m->big_mu, NULL);
     pthread_cond_init(&m->big_cv, NULL);

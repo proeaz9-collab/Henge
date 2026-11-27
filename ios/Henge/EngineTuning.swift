@@ -15,7 +15,7 @@ enum EngineTuning {
     static let defaults: [String: String] = [
         "HV_WFI_SPIN": "0",    // microseconds an idle CPU watches for work before sleeping
         "HV_FLUSH": "2",       // disk flush: F_BARRIERFSYNC, ordered but without a full fsync
-        "HV_STATS": "10",      // seconds between engine stats lines in the log; 0 = off
+        "HV_STATS": "0",       // detailed engine profiling is opt-in via henge-env.txt
     ]
 
     static func refreshSelection(_ value: Int) -> Int {

@@ -182,7 +182,7 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     os_unfair_lock screen_lock; /* what to show, and the pointer as the presenter reads it */
     id<MTLTexture> screen_tex;
     BOOL screen_half, screen_dirty, presenter_running;
-    uint64_t present_interval_ns, next_present_ns;
+    double minimum_present_duration;
     BOOL drawable_retry_pending;
     double drawable_retry_cooldown; /* fresh work coalesces one wake at its expiry */
     uint64_t screen_requests; /* fresh frames/cursor changes, not automatic retries */
@@ -2442,18 +2442,6 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
             os_unfair_lock_unlock(&screen_lock);
             return;
         }
-        if (present_interval_ns) {
-            uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
-            if (now < next_present_ns) {
-                // Keep one wake pending so new frames and cursor moves can replace what will be drawn.
-                int64_t delay = (int64_t)(next_present_ns - now);
-                dispatch_after(dispatch_time(DISPATCH_TIME_NOW, delay), presenter, ^{
-                    [self presentLoop];
-                });
-                os_unfair_lock_unlock(&screen_lock);
-                return;
-            }
-        }
         screen_dirty = NO;
         CAMetalLayer *target = layer; // retained across nextDrawable and a concurrent disconnect
         uint64_t generation = layer_generation, requests = screen_requests;
@@ -2584,12 +2572,12 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
         // returned must not be followed by a commit to its old target.
         os_unfair_lock_lock(&screen_lock);
         if (layer_generation == generation && layer == target && !atomic_load(&stopping)) {
-            if (present_interval_ns)
-                [cb presentDrawable:drawable afterMinimumDuration:1.0 / hv_pvg_lite_display_hz(lite)];
+            /* Let Metal pace display; waiting again here can miss a refresh. */
+            if (minimum_present_duration)
+                [cb presentDrawable:drawable afterMinimumDuration:minimum_present_duration];
             else
                 [cb presentDrawable:drawable];
             [cb commit];
-            if (present_interval_ns) next_present_ns = clock_gettime_nsec_np(CLOCK_MONOTONIC) + present_interval_ns;
             gpu_frames++;
         } else {
             screen_dirty = YES;
@@ -2700,8 +2688,7 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
         r->presenter = dispatch_queue_create("hengevm.present", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
         r->screen_lock = OS_UNFAIR_LOCK_INIT;
 #if TARGET_OS_IPHONE
-        uint32_t refresh_hz = hv_pvg_lite_display_hz(lite);
-        r->present_interval_ns = (NSEC_PER_SEC + refresh_hz - 1) / refresh_hz;
+        r->minimum_present_duration = 1.0 / hv_pvg_lite_display_hz(lite);
 #endif
         r->tasks = [NSMutableDictionary new];
         r->mapped_textures = [NSMutableDictionary new];

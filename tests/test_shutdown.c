@@ -63,6 +63,8 @@ static void power_request(uint32_t function, int caller) {
         check("power request preserved", cpus[i].halted == (function == 0x84000008 ? 1 : 2));
         check("no guest code after power request", cpus[i].x[9] == 0);
     }
+    check("dispatcher counted the CPU that ran", cpus[caller].icount > 0 &&
+          hv_machine_block_count(&machine) == cpus[caller].icount);
     hv_machine_halt(&machine, HV_HALT_HOST);
     for (int i = 0; i < 3; i++)
         check("host cleanup preserves guest outcome", cpus[i].halted == (function == 0x84000008 ? 1 : 2));
