@@ -1,5 +1,6 @@
 #include <fcntl.h>
 #include <errno.h>
+#include <limits.h>
 #include "../core/machine.h"
 #include "disk.h"
 
@@ -72,6 +73,49 @@ int hv_disk_write(HvDisk *d, uint64_t off, const void *buf, uint64_t len) {
         len -= (uint64_t)n;
     }
     return 0;
+}
+
+ssize_t hv_disk_vector_io(HvDisk *d, uint64_t off, const struct iovec *iov, int count, int read) {
+    if ((!read && d->readonly) || off > d->size || count < 0) return -1;
+    uint64_t total = 0;
+    for (int i = 0; i < count; i++) {
+        if (iov[i].iov_len > d->size - off - total || iov[i].iov_len > (uint64_t)SSIZE_MAX - total) return -1;
+        total += iov[i].iov_len;
+    }
+
+    int fd = !read && d->wfd >= 0 ? d->wfd : d->fd;
+    uint64_t done = 0;
+    size_t skip = 0;
+    int first = 0;
+    while (done < total) {
+        if (iov[first].iov_len == skip) {
+            first++;
+            skip = 0;
+            continue;
+        }
+        off_t at = (off_t)(d->offset + off + done);
+        ssize_t n;
+        if (!skip && count - first > 1 && total - done <= DISK_IO_CHUNK) {
+            n = read ? preadv(fd, iov + first, count - first, at) : pwritev(fd, iov + first, count - first, at);
+        } else {
+            uint8_t *buf = (uint8_t *)iov[first].iov_base + skip;
+            size_t bytes = iov[first].iov_len - skip;
+            if (bytes > DISK_IO_CHUNK) bytes = DISK_IO_CHUNK;
+            n = read ? pread(fd, buf, bytes, at) : pwrite(fd, buf, bytes, at);
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        done += (uint64_t)n;
+        if (done == total) break;
+        size_t moved = (size_t)n;
+        while (first < count && moved >= iov[first].iov_len - skip) {
+            moved -= iov[first].iov_len - skip;
+            first++;
+            skip = 0;
+        }
+        skip += moved;
+    }
+    return (ssize_t)done;
 }
 
 /* HV_FLUSH: 0 fsync; 1 nothing here, what was written is safe in the host's cache as long as the

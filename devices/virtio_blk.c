@@ -25,7 +25,11 @@
    segments of one direction, skipping `off` bytes of them, `len` bytes in all.
    Returns 0, or -1 on a host error or a buffer outside guest RAM. */
 static int seg_io(HvVirtioBlk *b, const HvVirtqElem *e, int writable, uint32_t off, uint64_t disk_off, uint32_t len) {
-    for (int s = 0; s < e->nseg && len; s++) {
+    struct iovec buffers[HV_VIRTQ_MAX_SEGS];
+    uint64_t addresses[HV_VIRTQ_MAX_SEGS];
+    int count = 0;
+    uint32_t remaining = len;
+    for (int s = 0; s < e->nseg && remaining; s++) {
         const HvVirtqSeg *g = &e->seg[s];
         if (g->write != writable) continue;
         if (off >= g->len) {
@@ -33,17 +37,29 @@ static int seg_io(HvVirtioBlk *b, const HvVirtqElem *e, int writable, uint32_t o
             continue;
         }
         uint32_t n = g->len - off;
-        if (n > len) n = len;
-        void *p = hv_phys_ptr(b->vio.m, g->addr + off, n);
+        if (n > remaining) n = remaining;
+        if (g->addr > UINT64_MAX - off - n) return -1;
+        uint64_t addr = g->addr + off;
+        void *p = hv_phys_ptr(b->vio.m, addr, n);
         if (!p) return -1;
-        int r = writable ? hv_disk_read(b->disk, disk_off, p, n) : hv_disk_write(b->disk, disk_off, p, n);
-        if (writable && r == 0) hv_dma_written(b->vio.m, g->addr + off, n);
-        if (r != 0) return -1;
-        disk_off += n;
-        len -= n;
+        buffers[count] = (struct iovec){p, n};
+        addresses[count++] = addr;
+        remaining -= n;
         off = 0;
     }
-    return len ? -1 : 0;
+    if (remaining) return -1;
+    if (!count) return 0;
+    ssize_t moved = hv_disk_vector_io(b->disk, disk_off, buffers, count, writable);
+    int complete = moved == (ssize_t)len;
+    if (writable) {
+        /* Notify the JIT about every range the kernel wrote, including before an I/O error. */
+        for (int i = 0; i < count && moved > 0; i++) {
+            size_t n = buffers[i].iov_len < (size_t)moved ? buffers[i].iov_len : (size_t)moved;
+            hv_dma_written(b->vio.m, addresses[i], n);
+            moved -= (ssize_t)n;
+        }
+    }
+    return complete ? 0 : -1;
 }
 
 static uint32_t readable(const HvVirtqElem *e) {

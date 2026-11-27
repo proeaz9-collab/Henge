@@ -314,13 +314,14 @@ static void test_virtio_blk(HvDisk *aux) {
     check("blk capacity", rd32(bar + 0x2000), (uint32_t)(aux->size / 512));
     check("apple type in max_secure_erase_sectors", rd32(bar + 0x2000 + 60), HV_VBLK_AUX);
 
-    uint64_t hdr = VMAPPLE_MEM + 0x200000, data = hdr + 0x1000, status = hdr + 0x3000;
+    uint64_t hdr = VMAPPLE_MEM + 0x200000, data = hdr + 0x1000, data2 = hdr + 0x2000, status = hdr + 0x3000;
     /* read sectors 5-6 */
     uint32_t h[4] = {0, 0, 5, 0};
     memcpy(ram(hdr), h, 16);
     put_desc(ring, 0, hdr, 16, 1, 1);
-    put_desc(ring, 1, data, 1024, 1 | 2, 2);
-    put_desc(ring, 2, status, 1, 2, 0);
+    put_desc(ring, 1, data, 512, 1 | 2, 2);
+    put_desc(ring, 2, data2, 512, 1 | 2, 8);
+    put_desc(ring, 8, status, 1, 2, 0);
     ram(status)[0] = 0xff;
     offer(ring, 0);
     wr16(bar + 0x3000, 0);
@@ -329,7 +330,8 @@ static void test_virtio_blk(HvDisk *aux) {
     hv_disk_read(aux, 5 * 512, want, 1024);
     check("blk read completed", used_idx(ring), 1);
     check("blk read status", ram(status)[0], 0);
-    check("blk read data", memcmp(ram(data), want, 1024), 0);
+    check("blk read first buffer", memcmp(ram(data), want, 512), 0);
+    check("blk read second buffer", memcmp(ram(data2), want + 512, 512), 0);
     int line = 32 + VMAPPLE_IRQ_PCIE + slot;
     check("INTx raised", board.gic->level[line], 1);
     check("ISR", rd8(bar + 0x1000), 1);
@@ -339,9 +341,13 @@ static void test_virtio_blk(HvDisk *aux) {
     h[0] = 1;
     h[2] = 9;
     memcpy(ram(hdr), h, 16);
-    for (int i = 0; i < 512; i++) ram(data)[i] = (uint8_t)(i ^ 0x5a);
+    for (int i = 0; i < 256; i++) {
+        ram(data)[i] = (uint8_t)(i ^ 0x5a);
+        ram(data2)[i] = (uint8_t)(i ^ 0xa5);
+    }
     put_desc(ring, 3, hdr, 16, 1, 4);
-    put_desc(ring, 4, data, 512, 1, 5);
+    put_desc(ring, 4, data, 256, 1, 9);
+    put_desc(ring, 9, data2, 256, 1, 5);
     put_desc(ring, 5, status, 1, 2, 0);
     offer(ring, 3);
     wr16(bar + 0x3000, 0);
@@ -349,7 +355,8 @@ static void test_virtio_blk(HvDisk *aux) {
     uint8_t back[512];
     hv_disk_read(aux, 9 * 512, back, 512);
     check("blk write status", ram(status)[0], 0);
-    check("blk write reached the file", memcmp(back, ram(data), 512), 0);
+    check("blk write first buffer reached the file", memcmp(back, ram(data), 256), 0);
+    check("blk write second buffer reached the file", memcmp(back + 256, ram(data2), 256), 0);
 
     /* Apple barrier, then an unknown type */
     h[0] = 0x10000;
