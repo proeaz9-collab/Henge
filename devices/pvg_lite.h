@@ -35,6 +35,8 @@ uint64_t hv_pvg_lite_task_objects(HvPvgLite *p, uint32_t task);
 int hv_pvg_lite_old_driver(HvPvgLite *p);
 /* A surface's descriptor (1 KB), or NULL if the mapper has none for it. */
 const uint8_t *hv_pvg_lite_surface(HvPvgLite *p, uint32_t mapping);
+/* The surface's flattened page entries, including holes. Caller frees the result. */
+uint32_t *hv_pvg_lite_surface_pages(HvPvgLite *p, uint32_t list, uint64_t count);
 void hv_pvg_metal_unmap(HvPvgMetal *m, uint32_t mapping);
 void hv_pvg_metal_cursor_moved(HvPvgMetal *m);
 /* Frames go to this CAMetalLayer from now on, drawn by the GPU. Any thread. */

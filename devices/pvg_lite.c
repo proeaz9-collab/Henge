@@ -572,6 +572,36 @@ const uint8_t *hv_pvg_lite_surface(HvPvgLite *p, uint32_t mapping) {
     return hv_phys_ptr(p->m, ((uint64_t)(*e & ~1u) << 12) + (mapping % per) * (uint64_t)size, size);
 }
 
+/* A page holds 4096 entries of 16 KB each. A surface above 64 MB uses a
+   directory of list pages. Directory entries must have both low bits set. */
+uint32_t *hv_pvg_lite_surface_pages(HvPvgLite *p, uint32_t list, uint64_t count) {
+    const uint64_t entries_per_page = 0x4000 / sizeof(uint32_t);
+    if (!(list & 1) || !count || count > entries_per_page * entries_per_page) return NULL;
+
+    uint64_t base = (uint64_t)(list & ~1u) << 12;
+    uint64_t list_count = (count + entries_per_page - 1) / entries_per_page;
+    uint64_t entry_count = list_count == 1 ? count : list_count;
+    const uint32_t *entries = hv_phys_ptr(p->m, base, entry_count * sizeof(uint32_t));
+    if (!entries) return NULL;
+
+    uint32_t *pages = calloc((size_t)count, sizeof *pages);
+    if (!pages) return NULL;
+    if (list_count == 1) {
+        memcpy(pages, entries, (size_t)count * sizeof *pages);
+        return pages;
+    }
+
+    for (uint64_t i = 0; i < list_count; i++) {
+        uint32_t entry = entries[i];
+        if ((entry & 3) != 3) continue;
+        uint64_t offset = i * entries_per_page;
+        uint64_t length = count - offset < entries_per_page ? count - offset : entries_per_page;
+        const uint32_t *page = hv_phys_ptr(p->m, (uint64_t)(entry & ~3u) << 12, length * sizeof *pages);
+        if (page) memcpy(pages + offset, page, (size_t)length * sizeof *pages);
+    }
+    return pages;
+}
+
 uint8_t *hv_pvg_lite_display_page(HvPvgLite *p) {
     return p->display_pa ? hv_phys_ptr(p->m, p->display_pa, 0x4000) : NULL;
 }

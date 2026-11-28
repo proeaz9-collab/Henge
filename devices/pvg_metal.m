@@ -502,6 +502,14 @@ static MTLTextureDescriptor *descriptor_v2(const uint8_t *d) {
             [self complain:[NSString stringWithFormat:@"library: relabelled (stage %d): %@", stage, err.localizedDescription]];
         }
     }
+    /* A successful relabel of one library only changes which form to try first.
+       Another library may be loadable as sent but have no supported relabel. */
+    if (!library && start_stage > 0 && !no_relabel && !getenv("HV_PVG_RELABEL")) {
+        dispatch_data_t data = dispatch_data_create(lib.bytes, lib.length, NULL, DISPATCH_DATA_DESTRUCTOR_DEFAULT);
+        err = nil;
+        library = [device newLibraryWithData:data error:&err];
+        if (library) loaded_at = 0;
+    }
     if (!library) {
         [self complain:[NSString stringWithFormat:@"library: %@", (first_err ?: err).localizedDescription]];
         return nil;
@@ -552,6 +560,7 @@ static MTLTextureDescriptor *descriptor_v2(const uint8_t *d) {
 }
 
 - (id)makeSerialized:(uint64_t)at length:(uint32_t)size task:(uint32_t)task {
+    if (size < sizeof(uint32_t)) return nil;
     NSMutableData *all = [NSMutableData dataWithLength:size];
     if (hv_pvg_lite_task_read(lite, task, at, all.mutableBytes, size)) return nil;
     const uint32_t *w = all.bytes;
@@ -975,6 +984,7 @@ static void sync_iosurface(HvObject *s) {
         memcpy(&a32, desc + 0x10, 4), memcpy(&r32, desc + 0x1c, 4);
         alloc = a32, row = r32, first = 0;
     }
+    if (!alloc || first >= 0x4000 || alloc > UINT64_MAX - first - 0x3fff) return nil;
     surface = [HvObject new];
     if (compact) memcpy(surface->described, desc, sizeof surface->described);
     surface->length = (alloc + first + 0x3fff) & ~0x3fffull;
@@ -989,18 +999,19 @@ static void sync_iosurface(HvObject *s) {
     }
     surface->surface_w = (uint32_t)sw, surface->surface_h = (uint32_t)sh;
     uint64_t n = surface->length >> 14;
-    vm_address_t base = 0;
-    const uint32_t *pages = (list & 1) ? hv_pvg_lite_phys(lite, (uint64_t)(list & ~1u) << 12, n * 4) : NULL;
-    if (!pages || vm_allocate(mach_task_self(), &base, surface->length, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+    vm_address_t map_base = 0;
+    uint32_t *pages = hv_pvg_lite_surface_pages(lite, list, n);
+    if (!pages || vm_allocate(mach_task_self(), &map_base, surface->length, VM_FLAGS_ANYWHERE) != KERN_SUCCESS) {
+        free(pages);
         [self complain:[NSString stringWithFormat:@"surface %llu has no pages", mapping]];
         return nil;
     }
-    surface->mapped = (uint8_t *)base;
+    surface->mapped = (uint8_t *)map_base;
     for (uint64_t i = 0; i < n; i++) {
         if (!(pages[i] & 1)) continue;
         uint8_t *src = hv_pvg_lite_phys(lite, (uint64_t)(pages[i] & ~1u) << 12, 0x4000);
         if (!src) continue;
-        vm_address_t to = base + (i << 14);
+        vm_address_t to = map_base + (i << 14);
         vm_prot_t cur, max;
         vm_remap(mach_task_self(), &to, 0x4000, 0, VM_FLAGS_OVERWRITE, mach_task_self(), (vm_address_t)src, FALSE, &cur, &max, VM_INHERIT_NONE);
     }
@@ -1046,6 +1057,7 @@ static void sync_iosurface(HvObject *s) {
             sync_iosurface(surface);
         }
     }
+    free(pages);
     fprintf(stderr, "hengevm: pvg-metal: surface %llu: %llux%llu, row %llu, %llu KB, fourcc %c%c%c%c planes %u\n", mapping, (unsigned long long)sw, (unsigned long long)sh, row, alloc >> 10, desc[7], desc[6], desc[5], desc[4], planes);
         return surface;
 }

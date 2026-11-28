@@ -7,6 +7,7 @@
 
 #include "sysreg.h"
 #include "vmapple.h"
+#include "pvg_lite.h"
 
 DECLARE_PROGRAM(p_timer_irq);
 DECLARE_PROGRAM(p_uart);
@@ -49,6 +50,39 @@ static void wr16(uint64_t pa, uint16_t v) { hv_phys_write(&m, pa, &v, 2); }
 static void wr8(uint64_t pa, uint8_t v) { hv_phys_write(&m, pa, &v, 1); }
 static void wr64(uint64_t pa, uint64_t v) { hv_phys_write(&m, pa, &v, 8); }
 static uint8_t *ram(uint64_t pa) { return hv_phys_ptr(&m, pa, 1); }
+
+static void test_pvg_surface_pages(void) {
+    const uint64_t base = VMAPPLE_MEM + 0x5000000;
+    uint32_t *directory = (uint32_t *)ram(base);
+    uint32_t *first = (uint32_t *)ram(base + 0x4000);
+    uint32_t *second = (uint32_t *)ram(base + 0x8000);
+    const uint32_t address = (uint32_t)(base >> 12) | 1;
+    const uint32_t pixel_page = (uint32_t)((base + 0xc000) >> 12) | 1;
+    memset(first, 0, 0x4000);
+    first[0] = pixel_page;
+    first[4095] = pixel_page + 4;
+    second[0] = pixel_page + 8;
+    directory[0] = (address + 4) | 2;
+    directory[1] = (address + 8) | 2;
+    directory[2] = address + 8; /* not a directory entry: bit 1 is clear */
+    directory[3] = UINT32_MAX; /* a marked list page outside guest RAM */
+
+    uint32_t *flat = hv_pvg_lite_surface_pages(board.pvg, address + 4, 4096);
+    check("PVG 64 MB flat list first page", flat ? flat[0] : 0, pixel_page);
+    check("PVG 64 MB flat list last page", flat ? flat[4095] : 0, pixel_page + 4);
+    free(flat);
+
+    uint32_t *large = hv_pvg_lite_surface_pages(board.pvg, address, 3 * 4096 + 1);
+    check("PVG large surface follows first list", large ? large[0] : 0, pixel_page);
+    check("PVG large surface follows next list", large ? large[4096] : 0, pixel_page + 8);
+    check("PVG large surface skips non-directory entry", large ? large[8192] : 1, 0);
+    check("PVG large surface skips unmapped list", large ? large[12288] : 1, 0);
+    free(large);
+
+    uint32_t *missing = hv_pvg_lite_surface_pages(board.pvg, address & ~1u, 1);
+    check("PVG surface without a present list", missing == NULL, 1);
+    free(missing);
+}
 
 #define ICC(op0, op1, crn, crm, op2) ((op0) << 14 | (op1) << 11 | (crn) << 7 | (crm) << 3 | (op2))
 #define ICC_IAR1 ICC(3, 0, 12, 12, 0)
@@ -609,6 +643,7 @@ int main(void) {
 
     test_gic();
     test_simple_devices();
+    test_pvg_surface_pages();
     test_bdif(&root, &aux);
     test_virtio_blk(&aux);
     test_virtio_net();
