@@ -34,6 +34,7 @@ typedef struct HvVirtioBlk {
     HvVblkReq *ring;
     uint32_t submitted;  /* CPU thread: requests handed to the worker */
     uint32_t completed;  /* workers: requests done (in any order) */
+    int completion_pending; /* workers set it to wake CPU 0; polling clears it before scanning */
     uint32_t claimed;    /* workers: requests taken (under mu) */
     int inflight;        /* taken, not done */
     int fence;           /* a flush or barrier waits for everything before it: nothing else is taken meanwhile */

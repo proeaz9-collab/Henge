@@ -375,6 +375,33 @@ static void test_virtio_blk(HvDisk *aux) {
     check("unknown request UNSUPP", ram(status)[0], 2);
     check("four requests used", used_idx(ring), 4);
     rd8(bar + 0x1000);
+
+    /* Submit a write, barrier and read on a single doorbell. The read must
+       see the write even when the requests are claimed by different workers. */
+    const uint32_t batch[3][4] = {{1, 0, 11, 0}, {0x10000, 0, 0, 0}, {0, 0, 11, 0}};
+    memcpy(ram(hdr), batch, sizeof batch);
+    memset(ram(data), 0x5a, 512);
+    memset(ram(data2), 0, 512);
+    memset(ram(status), 0xff, 3);
+    put_desc(ring, 0, hdr, 16, 1, 1);
+    put_desc(ring, 1, data, 512, 1, 2);
+    put_desc(ring, 2, status, 1, 2, 0);
+    put_desc(ring, 3, hdr + 16, 16, 1, 4);
+    put_desc(ring, 4, status + 1, 1, 2, 0);
+    put_desc(ring, 5, hdr + 32, 16, 1, 6);
+    put_desc(ring, 6, data2, 512, 1 | 2, 7);
+    put_desc(ring, 7, status + 2, 1, 2, 0);
+    offer(ring, 0);
+    offer(ring, 3);
+    offer(ring, 5);
+    wr16(bar + 0x3000, 0);
+    hv_virtio_blk_drain(board.aux_blk);
+    check("blk batch returned all requests", used_idx(ring), 7);
+    check("blk batch write status", ram(status)[0], 0);
+    check("blk batch barrier status", ram(status)[1], 0);
+    check("blk batch read status", ram(status)[2], 0);
+    check("blk batch read sees pre-barrier write", memcmp(ram(data), ram(data2), 512), 0);
+    rd8(bar + 0x1000);
 }
 
 static uint8_t sent[2048];

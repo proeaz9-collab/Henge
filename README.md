@@ -68,7 +68,7 @@ guest's Metal support.
 
 ## Update an installed copy
 
-This fork builds Henge 0.3.5 (106) with the original `com.henge.app` identifier. Shut down the guest Mac normally
+This fork builds Henge 0.3.6 (107) with the original `com.henge.app` identifier. Shut down the guest Mac normally
 before updating. Install the new IPA over Henge with the same sideloader and Apple account. If you use TrollStore,
 open the TIPA in the same TrollStore installation. Keeping the app's data container keeps the virtual Macs, shared
 files and downloaded macOS images. The Install tab preselects an available download so it can be reused.

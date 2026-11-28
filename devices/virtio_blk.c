@@ -171,11 +171,12 @@ static void *worker(void *opaque) {
         __atomic_store_n(&r->done, 1, __ATOMIC_RELEASE);
         b->inflight--;
         if (fence) b->fence = 0;
+        int wake = !__atomic_exchange_n(&b->completion_pending, 1, __ATOMIC_ACQ_REL);
         __atomic_add_fetch(&b->completed, 1, __ATOMIC_RELEASE);
-        pthread_cond_broadcast(&b->done_cv);
+        if (b->fence && !b->inflight) pthread_cond_signal(&b->done_cv);
         if (fence) pthread_cond_broadcast(&b->cv);
         pthread_mutex_unlock(&b->mu);
-        hv_machine_wake(b->vio.m);
+        if (wake) hv_machine_wake(b->vio.m);
     }
     return NULL;
 }
@@ -183,9 +184,9 @@ static void *worker(void *opaque) {
 /* CPU thread: hand everything the driver made available to the worker, while the ring has room. */
 static void notify(HvVirtio *v, int q) {
     HvVirtioBlk *b = v->dev;
-    int any = 0;
-    while (b->submitted - b->published < HV_VBLK_RING) {
-        HvVblkReq *r = &b->ring[b->submitted % HV_VBLK_RING];
+    uint32_t submitted = b->submitted;
+    while (submitted - b->published < HV_VBLK_RING) {
+        HvVblkReq *r = &b->ring[submitted % HV_VBLK_RING];
         int got = hv_virtq_pop(v, q, &r->e);
         if (got < 0) {
             /* A chain this model cannot follow (too many segments, or outside
@@ -200,12 +201,14 @@ static void notify(HvVirtio *v, int q) {
         }
         if (got == 0) break;
         r->q = q;
-        pthread_mutex_lock(&b->mu);
-        __atomic_store_n(&b->submitted, b->submitted + 1, __ATOMIC_RELEASE);
-        pthread_mutex_unlock(&b->mu);
-        any = 1;
+        submitted++;
     }
-    if (any) pthread_cond_broadcast(&b->cv);
+    if (submitted != b->submitted) {
+        pthread_mutex_lock(&b->mu);
+        __atomic_store_n(&b->submitted, submitted, __ATOMIC_RELEASE);
+        pthread_cond_broadcast(&b->cv);
+        pthread_mutex_unlock(&b->mu);
+    }
 }
 
 void hv_virtio_blk_drain(HvVirtioBlk *b) {
@@ -256,7 +259,9 @@ void hv_virtio_blk_destroy(HvVirtioBlk *b) {
 /* CPU thread: hand finished requests back, in whatever order they finished;
    a slot is reused once it and every slot before it are back. */
 void hv_virtio_blk_poll(HvVirtioBlk *b) {
-    if (!b) return;
+    if (!b || !__atomic_load_n(&b->completion_pending, __ATOMIC_RELAXED)) return;
+    /* A worker that finishes during the scan must be able to request another poll. */
+    __atomic_exchange_n(&b->completion_pending, 0, __ATOMIC_ACQ_REL);
     int q = -1;
     for (uint32_t i = b->published; i != b->submitted; i++) {
         HvVblkReq *r = &b->ring[i % HV_VBLK_RING];

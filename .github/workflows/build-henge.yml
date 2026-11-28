@@ -48,6 +48,14 @@ jobs:
           build/test_shutdown
           build/test_bench
 
+      - name: Verify virtual devices
+        working-directory: Henge
+        run: |
+          set -e
+          make -j2 build/test_devices
+          ulimit -s 65520
+          build/test_devices
+
       # fetch_deps.sh copies prebuilt pieces out of a BUILT Husk checkout:
       # StikJIT.xcframework (vendored in Husk's repo, comes with checkout),
       # libhusk_rppairing.a (scripts/build_rppairing_ios.sh) and the
