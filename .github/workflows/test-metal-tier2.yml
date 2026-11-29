@@ -32,6 +32,14 @@ jobs:
           make -j2 build/test_pvg_lifecycle
           ulimit -s 65520
           build/test_pvg_lifecycle
+      - name: Build the Monterey probe and check its shader
+        if: matrix.runner == 'macos-15'
+        run: |
+          make build/test_metal_monterey
+          status=0
+          build/test_metal_monterey || status=$?
+          test "$status" -eq 77
+          build/test_metal_monterey --check-shader
       - name: Check Blender's Metal window on Sequoia
         if: matrix.runner == 'macos-15'
         timeout-minutes: 6
@@ -47,6 +55,7 @@ jobs:
           awk -v name="$dmg" '$2 == name { print }' "$blender_test/sums" > "$blender_test/wanted"
           ( cd "$blender_test" && shasum -a 256 -c wanted )
           hdiutil attach "$blender_test/$dmg" -readonly -nobrowse -mountpoint "$mount"
+          xcrun vtool -show-build "$mount/Blender.app/Contents/MacOS/Blender"
           export BLENDER_TEST_SCREENSHOT="$blender_test/blender-window.png"
           "$mount/Blender.app/Contents/MacOS/Blender" --factory-startup --disable-autoexec --debug-gpu \
             --python "$GITHUB_WORKSPACE/tests/test_blender_metal_window.py"
