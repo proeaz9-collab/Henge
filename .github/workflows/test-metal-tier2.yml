@@ -1,0 +1,23 @@
+name: Test Metal Tier 2
+
+on:
+  push:
+    branches: [metal-tier2]
+  workflow_dispatch: {}
+
+jobs:
+  metal:
+    runs-on: xcode-27
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and run the Metal test
+        run: |
+          make build/test_metal_tier2
+          status=0
+          build/test_metal_tier2 || status=$?
+          if [ "$status" -eq 77 ]; then
+            echo '::notice::The runner exposes no Tier 2 device. GPU execution is unverified.'
+            exit 0
+          fi
+          exit "$status"

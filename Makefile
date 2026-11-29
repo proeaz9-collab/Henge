@@ -110,6 +110,9 @@ test-vm-lifecycle: $(B)/test_vm_lifecycle
 $(B)/test_pvg_lifecycle: tests/test_pvg_lifecycle.m $(ENGINE) $(DEV)
 	$(CC) $(CFLAGS) -fobjc-arc $^ $(METAL_LIBS) -o $@
 
+$(B)/test_metal_tier2: tests/test_metal_tier2.m | $(B)
+	$(CC) -Wall -Wextra -O2 -fobjc-arc -mmacosx-version-min=12.0 $< -framework Foundation -framework Metal -o $@
+
 $(B)/hvsparse: tools/hvsparse_main.c host/hvsparse.c host/hvsparse.h | $(B)
 	$(CC) $(CFLAGS) tools/hvsparse_main.c host/hvsparse.c -o $@
 
