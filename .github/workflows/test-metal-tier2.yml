@@ -32,3 +32,22 @@ jobs:
           make -j2 build/test_pvg_lifecycle
           ulimit -s 65520
           build/test_pvg_lifecycle
+      - name: Check Blender's Metal window on Sequoia
+        if: matrix.runner == 'macos-15'
+        timeout-minutes: 6
+        run: |
+          blender_test=$(mktemp -d)
+          mount="$blender_test/mount"
+          mkdir "$mount"
+          trap 'hdiutil detach "$mount" >/dev/null 2>&1 || true' EXIT
+          release=https://download.blender.org/release/Blender5.2
+          dmg=blender-5.2.1-macos-arm64.dmg
+          curl -fsSL --retry 2 --max-time 120 "$release/$dmg" -o "$blender_test/$dmg"
+          curl -fsSL --max-time 30 "$release/blender-5.2.1.sha256" -o "$blender_test/sums"
+          awk -v name="$dmg" '$2 == name { print }' "$blender_test/sums" > "$blender_test/wanted"
+          ( cd "$blender_test" && shasum -a 256 -c wanted )
+          hdiutil attach "$blender_test/$dmg" -readonly -nobrowse -mountpoint "$mount"
+          export BLENDER_TEST_SCREENSHOT="$blender_test/blender-window.png"
+          "$mount/Blender.app/Contents/MacOS/Blender" --factory-startup --disable-autoexec --debug-gpu \
+            --python "$GITHUB_WORKSPACE/tests/test_blender_metal_window.py"
+          test -s "$BLENDER_TEST_SCREENSHOT"
