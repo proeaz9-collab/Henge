@@ -113,7 +113,7 @@ $(B)/test_pvg_lifecycle: tests/test_pvg_lifecycle.m tests/metal_tier2_shader.h $
 $(B)/test_metal_tier2: tests/test_metal_tier2.m tests/metal_tier2_shader.h | $(B)
 	$(CC) -Wall -Wextra -O2 -fobjc-arc -mmacosx-version-min=12.0 $< -framework Foundation -framework Metal -o $@
 
-$(B)/test_metal_monterey: tests/test_metal_monterey.m | $(B)
+$(B)/test_metal_monterey: tests/test_metal_monterey.m tests/metal_tier2_shader.h | $(B)
 	$(CC) -Wall -Wextra -O2 -fobjc-arc -mmacosx-version-min=12.0 $< -framework Foundation -framework Metal -o $@
 
 $(B)/hvsparse: tools/hvsparse_main.c host/hvsparse.c host/hvsparse.h | $(B)
