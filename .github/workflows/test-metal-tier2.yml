@@ -26,3 +26,9 @@ jobs:
             exit 0
           fi
           exit "$status"
+      - name: Exercise GPU resource replies through Henge
+        if: matrix.runner == 'macos-15'
+        run: |
+          make -j2 build/test_pvg_lifecycle
+          ulimit -s 65520
+          build/test_pvg_lifecycle
