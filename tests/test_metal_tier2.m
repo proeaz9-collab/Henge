@@ -7,19 +7,26 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The second dispatch can reach the result only through an argument buffer
-   written by the first dispatch. A direct buffer binding would exercise Tier 1. */
+/* The second dispatch samples through a texture and sampler and writes through
+   a buffer. All three references come from the first dispatch's GPU writes. */
 static NSString *const source =
     @"#include <metal_stdlib>\n"
      "using namespace metal;\n"
-     "struct Args { device uint *result [[id(0)]]; };\n"
+     "struct Args {\n"
+     "    device uint *result [[id(0)]];\n"
+     "    texture2d<float> image [[id(1)]];\n"
+     "    sampler filter [[id(2)]];\n"
+     "};\n"
      "kernel void bind_result(device const Args &input [[buffer(0)]],\n"
      "                        device Args &output [[buffer(1)]]) {\n"
      "    output.result = input.result;\n"
+     "    output.image = input.image;\n"
+     "    output.filter = input.filter;\n"
      "}\n"
      "kernel void write_result(device const Args &args [[buffer(0)]],\n"
      "                         uint index [[thread_position_in_grid]]) {\n"
-     "    args.result[index] = 0x31415900u + index;\n"
+     "    float sample = args.image.sample(args.filter, float2(0.5), level(0)).r;\n"
+     "    args.result[index] = 0x31415900u + uint(rint(sample * 256.0f)) + index;\n"
      "}\n";
 
 static void describe_device(id<MTLDevice> device) {
@@ -43,6 +50,19 @@ static void describe_device(id<MTLDevice> device) {
         }
         free(methods);
     }
+}
+
+static void describe_encoding(const char *name, NSData *data, uint64_t value) {
+    const uint8_t *bytes = data.bytes;
+    for (NSUInteger offset = 0; value && offset + sizeof value <= data.length; offset += sizeof value) {
+        uint64_t word;
+        memcpy(&word, bytes + offset, sizeof word);
+        if (word == value) {
+            printf("Metal 2.3 %s matches the public GPU handle at byte %lu\n", name, (unsigned long)offset);
+            return;
+        }
+    }
+    printf("Metal 2.3 %s does not contain the public GPU handle as an aligned word\n", name);
 }
 
 static int run(id<MTLDevice> device) {
@@ -79,13 +99,37 @@ static int run(id<MTLDevice> device) {
     id<MTLBuffer> input = [device newBufferWithLength:input_encoder.encodedLength options:MTLResourceStorageModeShared];
     id<MTLBuffer> output = [device newBufferWithLength:MAX(output_encoder.encodedLength, write_encoder.encodedLength)
                                               options:MTLResourceStorageModeShared];
+    MTLTextureDescriptor *image_desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+                                                                                        width:2 height:1 mipmapped:NO];
+    image_desc.storageMode = MTLStorageModeShared;
+    image_desc.usage = MTLTextureUsageShaderRead;
+    id<MTLTexture> image = [device newTextureWithDescriptor:image_desc];
+    MTLSamplerDescriptor *filter_desc = [MTLSamplerDescriptor new];
+    filter_desc.supportArgumentBuffers = YES;
+    filter_desc.minFilter = MTLSamplerMinMagFilterLinear;
+    filter_desc.magFilter = MTLSamplerMinMagFilterLinear;
+    id<MTLSamplerState> filter = [device newSamplerStateWithDescriptor:filter_desc];
     id<MTLCommandQueue> queue = [device newCommandQueue];
     id<MTLCommandBuffer> command = [queue commandBuffer];
-    if (!result || !input || !output || !command) { fputs("Metal resource allocation failed\n", stderr); return 1; }
+    if (!result || !input || !output || !image || !filter || !command) {
+        fputs("Metal resource allocation failed\n", stderr);
+        return 1;
+    }
+    const uint8_t pixels[] = {0, 255};
+    [image replaceRegion:MTLRegionMake2D(0, 0, 2, 1) mipmapLevel:0 withBytes:pixels bytesPerRow:sizeof pixels];
     memset(result.contents, 0, result.length);
+    memset(input.contents, 0, input.length);
     memset(output.contents, 0, output.length);
     [input_encoder setArgumentBuffer:input offset:0];
     [input_encoder setBuffer:result offset:0 atIndex:0];
+    [input_encoder setTexture:image atIndex:1];
+    [input_encoder setSamplerState:filter atIndex:2];
+    if (@available(macOS 13.0, *)) {
+        NSData *data = [NSData dataWithBytesNoCopy:input.contents length:input_encoder.encodedLength freeWhenDone:NO];
+        describe_encoding("buffer address", data, result.gpuAddress);
+        describe_encoding("texture ID", data, image.gpuResourceID._impl);
+        describe_encoding("sampler ID", data, filter.gpuResourceID._impl);
+    }
 
     id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
     if (!encoder) return 1;
@@ -93,6 +137,7 @@ static int run(id<MTLDevice> device) {
     [encoder setBuffer:input offset:0 atIndex:0];
     [encoder setBuffer:output offset:0 atIndex:1];
     [encoder useResource:result usage:MTLResourceUsageWrite];
+    [encoder useResource:image usage:MTLResourceUsageRead];
     [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
     [encoder endEncoding];
 
@@ -101,6 +146,7 @@ static int run(id<MTLDevice> device) {
     [encoder setComputePipelineState:write_state];
     [encoder setBuffer:output offset:0 atIndex:0];
     [encoder useResource:result usage:MTLResourceUsageWrite];
+    [encoder useResource:image usage:MTLResourceUsageRead];
     [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(words, 1, 1)];
     [encoder endEncoding];
     [command commit];
@@ -113,7 +159,7 @@ static int run(id<MTLDevice> device) {
     }
     const uint32_t *data = result.contents;
     for (NSUInteger index = 0; index < words; index++) {
-        uint32_t expected = 0x31415900u + (uint32_t)index;
+        uint32_t expected = 0x31415900u + 128u + (uint32_t)index;
         if (data[index] != expected) {
             fprintf(stderr, "GPU result word %lu: expected %08x, received %08x\n", (unsigned long)index, expected, data[index]);
             return 1;
