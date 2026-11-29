@@ -1438,12 +1438,14 @@ typedef struct {
 }
 
 /* One serialized call. Tags are the guest's. */
-- (void)useHeaps:(const uint32_t *)refs count:(uint32_t)n task:(uint32_t)task encoder:(id)e stages:(int)stages {
+- (void)useHeaps:(const uint8_t *)refs count:(uint32_t)n task:(uint32_t)task encoder:(id)e stages:(int)stages {
     id<MTLHeap> __unsafe_unretained list[64];
     NSMutableArray *keep = [NSMutableArray new];
     uint32_t have = 0;
     for (uint32_t i = 0; i < n && have < 64; i++) {
-        id heap = [self get:refs[i] task:task];
+        uint32_t ref;
+        memcpy(&ref, refs + i * sizeof ref, sizeof ref);
+        id heap = [self get:ref task:task];
         if (!heap) continue;
         [keep addObject:heap];
         list[have++] = heap;
@@ -1469,11 +1471,11 @@ typedef struct {
         if (f) [e waitForFence:f beforeStages:(MTLRenderStages)(U32(4) & 0xffff)];
         break;
     }
-    case 27: /* {count, stages}, the heaps */
-        if (r.size >= 8 + U32(0) * 4ull) [self useHeaps:(const uint32_t *)(r.p + 8) count:U32(0) task:task encoder:e stages:U32(4) & 0xffff];
+    case 27: /* {count u32, stages u16, heap references u32[], trailing padding} */
+        if (r.size >= 6 && r.size >= 6 + U32(0) * 4ull) [self useHeaps:r.p + 6 count:U32(0) task:task encoder:e stages:U16(4)];
         break;
     case 134: /* {count}, the heaps */
-        if (r.size >= 4 + U32(0) * 4ull) [self useHeaps:(const uint32_t *)(r.p + 4) count:U32(0) task:task encoder:e stages:-1];
+        if (r.size >= 4 && r.size >= 4 + U32(0) * 4ull) [self useHeaps:r.p + 4 count:U32(0) task:task encoder:e stages:-1];
         break;
     case 116: { /* Metal crashes on a missing pipeline, and on drawing without one */
         id state = [self get:U32(0) task:task];

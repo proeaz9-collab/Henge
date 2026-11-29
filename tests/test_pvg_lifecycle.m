@@ -16,11 +16,53 @@ static HvMachine machine;
 static HvCpu cpus[2];
 static HvVmapple board;
 
+typedef struct {
+    const uint8_t *p;
+    uint32_t size;
+} ReplayRecord;
+
 /* The test uses its replay-owned Metal objects for residency after draining
    the worker. The shader receives only the three values returned to the guest. */
 @protocol PvgTestReplay
 - (id)get:(uint32_t)ref task:(uint32_t)task;
+- (void)render:(id<MTLRenderCommandEncoder>)encoder tag:(uint32_t)tag rec:(ReplayRecord)record task:(uint32_t)task;
 @end
+
+@interface HeapRecordingEncoder : NSObject
+@property (nonatomic, copy) NSArray<id<MTLHeap>> *heaps;
+@property (nonatomic) MTLRenderStages stages;
+@end
+
+@implementation HeapRecordingEncoder
+- (void)useHeaps:(const id<MTLHeap> [])heaps count:(NSUInteger)count stages:(MTLRenderStages)stages {
+    self.heaps = [NSArray arrayWithObjects:heaps count:count];
+    self.stages = stages;
+}
+@end
+
+static int test_packed_render_heaps(id<PvgTestReplay> replay, uint32_t task) {
+    const struct __attribute__((packed)) {
+        uint32_t count;
+        uint16_t stages;
+        uint32_t refs[2];
+        uint8_t padding[2];
+    } command = {2, MTLRenderStageFragment, {5, 6}, {0xcc, 0xdd}};
+    id<MTLHeap> first = [replay get:5 task:task], second = [replay get:6 task:task];
+    if (!first || !second || first == second) return 1;
+
+    HeapRecordingEncoder *encoder = [HeapRecordingEncoder new];
+    id<MTLRenderCommandEncoder> render = (id<MTLRenderCommandEncoder>)encoder;
+    const uint8_t *bytes = (const uint8_t *)&command;
+    [replay render:render tag:27 rec:(ReplayRecord){bytes, sizeof command - 3} task:task];
+    if (encoder.heaps) return 1;
+    [replay render:render tag:27 rec:(ReplayRecord){bytes, sizeof command} task:task];
+    if (encoder.stages != MTLRenderStageFragment || ![encoder.heaps isEqualToArray:@[first, second]]) {
+        fprintf(stderr, "Metal replay did not declare both packed fragment heap references\n");
+        return 1;
+    }
+    puts("Metal replay declared both packed fragment heap references");
+    return 0;
+}
 
 static int test_gpu_resource_replies(HvPvgMetal *metal, uint32_t task,
                                      const uint64_t handles[3], const uint8_t *guest_result) {
@@ -118,12 +160,16 @@ static int test_resource_replies(HvPvgMetal *metal) {
                                 1 | (16 << 8), 2 * page_size + 0x100, 0,
                                 1 | (16 << 8), 2 * page_size + 0x110, 0,
                                 7 | (sizeof sampler << 8), 2 * page_size + 0x120, 0,
-                                9 | (sizeof texture << 8), 2 * page_size + 0x140, 0};
+                                9 | (sizeof texture << 8), 2 * page_size + 0x140, 0,
+                                13 | (13 << 8), 2 * page_size + 0x180, 0,
+                                13 | (13 << 8), 2 * page_size + 0x180, 0};
     memcpy(ram + 4 * page_size, objects, sizeof objects);
     const uint32_t buffers[] = {page_size, 0, 3, 0, page_size, 0, 4, 0};
     memcpy(ram + 5 * page_size + 0x100, buffers, sizeof buffers);
     memcpy(ram + 5 * page_size + 0x120, sampler, sizeof sampler);
     memcpy(ram + 5 * page_size + 0x140, texture, sizeof texture);
+    const uint32_t heap[] = {0, 4 * page_size, 0, 0};
+    memcpy(ram + 5 * page_size + 0x180, heap, 13);
     const uint32_t info[] = {72, 4,
                              462, 24, 4, 2, page_size - 40, 0,
                              464, 24, 3, 2, page_size - 24, 0,
@@ -149,6 +195,7 @@ static int test_resource_replies(HvPvgMetal *metal) {
         return 1;
     }
     puts("Metal replay returned the texture ID, sampler ID, and GPU buffer address to the guest");
+    if (test_packed_render_heaps((__bridge id<PvgTestReplay>)metal, task)) return 1;
     const uint64_t handles[] = {address, texture_id, sampler_id};
     return test_gpu_resource_replies(metal, task, handles, ram + 6 * page_size);
 }
