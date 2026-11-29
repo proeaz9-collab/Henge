@@ -1456,6 +1456,27 @@ typedef struct {
     else [(id<MTLComputeCommandEncoder>)e useHeaps:list count:have];
 }
 
+/* The serializer uses tag 135 for both compute and render encoders. Tag 137
+   replaces the high half of the usage word with render stage flags. */
+- (void)useResources:(Rec)r task:(uint32_t)task encoder:(id)e compute:(BOOL)compute staged:(BOOL)staged {
+    if (r.size < 8) return;
+    uint32_t count = U32(0);
+    if (count > 256 || r.size < 8 + count * 4ull) return;
+    __unsafe_unretained id<MTLResource> items[256];
+    NSMutableArray *keep = [NSMutableArray new];
+    uint32_t have = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        id resource = [self get:U32(8 + i * 4) task:task];
+        if (!resource || [resource conformsToProtocol:@protocol(MTLHeap)]) continue;
+        [keep addObject:resource];
+        items[have++] = resource;
+    }
+    if (!have) return;
+    if (compute) [(id<MTLComputeCommandEncoder>)e useResources:items count:have usage:(MTLResourceUsage)U32(4)];
+    else if (staged) [(id<MTLRenderCommandEncoder>)e useResources:items count:have usage:(MTLResourceUsage)U16(4) stages:(MTLRenderStages)U16(6)];
+    else [(id<MTLRenderCommandEncoder>)e useResources:items count:have usage:(MTLResourceUsage)U32(4)];
+}
+
 - (void)render:(id<MTLRenderCommandEncoder>)e tag:(uint32_t)tag rec:(Rec)r task:(uint32_t)task {
     BOOL draw = tag <= 19 || tag == 28 || tag == 29 || tag == 155 || tag == 162;
     if (!pipeline_set && draw) return;
@@ -1635,23 +1656,9 @@ typedef struct {
         else [e setVertexSamplerStates:items lodMinClamps:lo lodMaxClamps:hi withRange:NSMakeRange(index, count)];
         break;
     }
-    case 135: case 137: { /* {count, usage}, or {count, usage 16, stages 16}, then the resources */
-        uint32_t count = U32(0);
-        if (count > 256 || r.size < 8 + count * 4ull) break;
-        __unsafe_unretained id<MTLResource> items[256];
-        NSMutableArray *keep = [NSMutableArray new];
-        uint32_t have = 0;
-        for (uint32_t i = 0; i < count; i++) {
-            id x = [self get:U32(8 + i * 4) task:task];
-            if (!x || [x conformsToProtocol:@protocol(MTLHeap)]) continue;
-            [keep addObject:x];
-            items[have++] = x;
-        }
-        if (!have) break;
-        if (tag == 135) [e useResources:items count:have usage:(MTLResourceUsage)U32(4)];
-        else [e useResources:items count:have usage:(MTLResourceUsage)U16(4) stages:(MTLRenderStages)U16(6)];
+    case 135: case 137:
+        [self useResources:r task:task encoder:e compute:NO staged:tag == 137];
         break;
-    }
     case 165: { /* vertex buffers with stride: {index, count}, {ref, offset, stride}... */
         uint32_t index = U32(0), count = U32(4);
         if (count > 31 || r.size < 8 + count * 20ull) break;
@@ -1838,10 +1845,16 @@ typedef struct {
     }
 }
 
-/* Compute calls. Tags start at 200. */
+/* Compute calls. Most tags start at 200, but residency tags are shared. */
 - (void)compute:(id<MTLComputeCommandEncoder>)e tag:(uint32_t)tag rec:(Rec)r task:(uint32_t)task {
     if (!pipeline_set && (tag == 200 || tag == 202)) return;
     switch (tag) {
+    case 134:
+        if (r.size >= 4 && r.size >= 4 + U32(0) * 4ull) [self useHeaps:r.p + 4 count:U32(0) task:task encoder:e stages:-1];
+        break;
+    case 135:
+        [self useResources:r task:task encoder:e compute:YES staged:NO];
+        break;
     case 209: {
         MTLRegion region;
         if (r.size >= sizeof region) {

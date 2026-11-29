@@ -26,17 +26,29 @@ typedef struct {
 @protocol PvgTestReplay
 - (id)get:(uint32_t)ref task:(uint32_t)task;
 - (void)render:(id<MTLRenderCommandEncoder>)encoder tag:(uint32_t)tag rec:(ReplayRecord)record task:(uint32_t)task;
+- (void)compute:(id<MTLComputeCommandEncoder>)encoder tag:(uint32_t)tag rec:(ReplayRecord)record task:(uint32_t)task;
 @end
 
-@interface HeapRecordingEncoder : NSObject
+@interface ResidencyRecordingEncoder : NSObject
 @property (nonatomic, copy) NSArray<id<MTLHeap>> *heaps;
 @property (nonatomic) MTLRenderStages stages;
+@property (nonatomic, copy) NSArray<id<MTLResource>> *resources;
+@property (nonatomic) MTLResourceUsage usage;
 @end
 
-@implementation HeapRecordingEncoder
-- (void)useHeaps:(const id<MTLHeap> [])heaps count:(NSUInteger)count stages:(MTLRenderStages)stages {
+@implementation ResidencyRecordingEncoder
+- (void)useHeaps:(const id<MTLHeap> [])heaps count:(NSUInteger)count {
     self.heaps = [NSArray arrayWithObjects:heaps count:count];
+}
+
+- (void)useHeaps:(const id<MTLHeap> [])heaps count:(NSUInteger)count stages:(MTLRenderStages)stages {
+    [self useHeaps:heaps count:count];
     self.stages = stages;
+}
+
+- (void)useResources:(const id<MTLResource> [])resources count:(NSUInteger)count usage:(MTLResourceUsage)usage {
+    self.resources = [NSArray arrayWithObjects:resources count:count];
+    self.usage = usage;
 }
 @end
 
@@ -50,7 +62,7 @@ static int test_packed_render_heaps(id<PvgTestReplay> replay, uint32_t task) {
     id<MTLHeap> first = [replay get:5 task:task], second = [replay get:6 task:task];
     if (!first || !second || first == second) return 1;
 
-    HeapRecordingEncoder *encoder = [HeapRecordingEncoder new];
+    ResidencyRecordingEncoder *encoder = [ResidencyRecordingEncoder new];
     id<MTLRenderCommandEncoder> render = (id<MTLRenderCommandEncoder>)encoder;
     const uint8_t *bytes = (const uint8_t *)&command;
     [replay render:render tag:27 rec:(ReplayRecord){bytes, sizeof command - 3} task:task];
@@ -61,6 +73,23 @@ static int test_packed_render_heaps(id<PvgTestReplay> replay, uint32_t task) {
         return 1;
     }
     puts("Metal replay declared both packed fragment heap references");
+    return 0;
+}
+
+static int test_compute_residency(id<PvgTestReplay> replay, uint32_t task) {
+    ResidencyRecordingEncoder *recording = [ResidencyRecordingEncoder new];
+    id<MTLComputeCommandEncoder> encoder = (id<MTLComputeCommandEncoder>)recording;
+    const uint32_t heaps[] = {2, 5, 6};
+    const uint32_t resources[] = {2, MTLResourceUsageRead, 1, 4};
+    [replay compute:encoder tag:134 rec:(ReplayRecord){(const uint8_t *)heaps, sizeof heaps} task:task];
+    [replay compute:encoder tag:135 rec:(ReplayRecord){(const uint8_t *)resources, sizeof resources} task:task];
+    if (recording.usage != MTLResourceUsageRead ||
+        ![recording.heaps isEqualToArray:@[[replay get:5 task:task], [replay get:6 task:task]]] ||
+        ![recording.resources isEqualToArray:@[[replay get:1 task:task], [replay get:4 task:task]]]) {
+        fprintf(stderr, "Metal replay did not declare compute heap and resource residency\n");
+        return 1;
+    }
+    puts("Metal replay declared both compute heaps and both compute resources");
     return 0;
 }
 
@@ -105,8 +134,10 @@ static int test_gpu_resource_replies(HvPvgMetal *metal, uint32_t task,
     if (!encoder) return 1;
     [encoder setComputePipelineState:state];
     [encoder setBuffer:arguments offset:0 atIndex:0];
-    [encoder useResource:result usage:MTLResourceUsageWrite];
-    [encoder useResource:image usage:MTLResourceUsageRead];
+    const uint32_t write_resources[] = {1, MTLResourceUsageWrite, 1};
+    const uint32_t read_resources[] = {1, MTLResourceUsageRead, 4};
+    [replay compute:encoder tag:135 rec:(ReplayRecord){(const uint8_t *)write_resources, sizeof write_resources} task:task];
+    [replay compute:encoder tag:135 rec:(ReplayRecord){(const uint8_t *)read_resources, sizeof read_resources} task:task];
     [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
     [encoder endEncoding];
     [command commit];
@@ -195,7 +226,8 @@ static int test_resource_replies(HvPvgMetal *metal) {
         return 1;
     }
     puts("Metal replay returned the texture ID, sampler ID, and GPU buffer address to the guest");
-    if (test_packed_render_heaps((__bridge id<PvgTestReplay>)metal, task)) return 1;
+    id<PvgTestReplay> replay = (__bridge id<PvgTestReplay>)metal;
+    if (test_packed_render_heaps(replay, task) || test_compute_residency(replay, task)) return 1;
     const uint64_t handles[] = {address, texture_id, sampler_id};
     return test_gpu_resource_replies(metal, task, handles, ram + 6 * page_size);
 }
