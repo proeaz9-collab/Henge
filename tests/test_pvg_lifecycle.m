@@ -8,11 +8,81 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "metal_tier2_shader.h"
+
 /* Exercise real Metal command completion while the guest board is destroyed.
    Empty execs avoid simulator limitations on guest buffer-backed textures. */
 static HvMachine machine;
 static HvCpu cpus[2];
 static HvVmapple board;
+
+/* The test uses its replay-owned Metal objects for residency after draining
+   the worker. The shader receives only the three values returned to the guest. */
+@protocol PvgTestReplay
+- (id)get:(uint32_t)ref task:(uint32_t)task;
+@end
+
+static int test_gpu_resource_replies(HvPvgMetal *metal, uint32_t task,
+                                     const uint64_t handles[3], const uint8_t *guest_result) {
+    id<PvgTestReplay> replay = (__bridge id<PvgTestReplay>)metal;
+    id<MTLBuffer> result = [replay get:1 task:task];
+    id<MTLTexture> image = [replay get:4 task:task];
+    id<MTLDevice> device = result.device;
+    if (!result || !image || device.argumentBuffersSupport != MTLArgumentBuffersTier2) return 1;
+
+    MTLCompileOptions *options = [MTLCompileOptions new];
+    options.languageVersion = MTLLanguageVersion2_3;
+    NSError *error = nil;
+    id<MTLLibrary> library = [device newLibraryWithSource:hv_metal_tier2_source options:options error:&error];
+    id<MTLFunction> function = [library newFunctionWithName:@"write_result"];
+    if (!function) {
+        fprintf(stderr, "Metal reply test shader: %s\n", error.localizedDescription.UTF8String ?: "missing function");
+        return 1;
+    }
+    id<MTLComputePipelineState> state = [device newComputePipelineStateWithFunction:function error:&error];
+    if (!state) {
+        fprintf(stderr, "Metal reply test pipeline: %s\n", error.localizedDescription.UTF8String ?: "unavailable");
+        return 1;
+    }
+
+    const uint8_t pixels[256] = {0, 255};
+    id<MTLBuffer> upload = [device newBufferWithBytes:pixels length:sizeof pixels options:MTLResourceStorageModeShared];
+    id<MTLBuffer> arguments = [device newBufferWithBytes:handles length:3 * sizeof *handles options:MTLResourceStorageModeShared];
+    id<MTLCommandQueue> queue = [device newCommandQueue];
+    id<MTLCommandBuffer> command = [queue commandBuffer];
+    if (!upload || !arguments || !command) return 1;
+
+    id<MTLBlitCommandEncoder> blit = [command blitCommandEncoder];
+    if (!blit) return 1;
+    [blit copyFromBuffer:upload sourceOffset:0 sourceBytesPerRow:sizeof pixels sourceBytesPerImage:sizeof pixels
+              sourceSize:MTLSizeMake(2, 1, 1) toTexture:image destinationSlice:0 destinationLevel:0
+       destinationOrigin:MTLOriginMake(0, 0, 0)];
+    [blit endEncoding];
+
+    id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+    if (!encoder) return 1;
+    [encoder setComputePipelineState:state];
+    [encoder setBuffer:arguments offset:0 atIndex:0];
+    [encoder useResource:result usage:MTLResourceUsageWrite];
+    [encoder useResource:image usage:MTLResourceUsageRead];
+    [encoder dispatchThreadgroups:MTLSizeMake(1, 1, 1) threadsPerThreadgroup:MTLSizeMake(1, 1, 1)];
+    [encoder endEncoding];
+    [command commit];
+    [command waitUntilCompleted];
+
+    if (command.status != MTLCommandBufferStatusCompleted) {
+        fprintf(stderr, "Metal reply test dispatch: %s\n", command.error.localizedDescription.UTF8String ?: "failed");
+        return 1;
+    }
+    uint32_t word;
+    memcpy(&word, guest_result, sizeof word);
+    if (word != HV_METAL_TIER2_EXPECTED_WORD) {
+        fprintf(stderr, "Metal reply test expected %08x in guest RAM, received %08x\n", HV_METAL_TIER2_EXPECTED_WORD, word);
+        return 1;
+    }
+    puts("Metal 2.3 shader consumed Henge's resource replies and wrote the expected value to guest RAM");
+    return 0;
+}
 
 static int test_resource_replies(HvPvgMetal *metal) {
     enum { page_size = 0x4000, task = 7, channel = 2, stamp = 65 };
@@ -79,7 +149,8 @@ static int test_resource_replies(HvPvgMetal *metal) {
         return 1;
     }
     puts("Metal replay returned the texture ID, sampler ID, and GPU buffer address to the guest");
-    return 0;
+    const uint64_t handles[] = {address, texture_id, sampler_id};
+    return test_gpu_resource_replies(metal, task, handles, ram + 6 * page_size);
 }
 
 int main(void) {

@@ -7,27 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* The second dispatch samples through a texture and sampler and writes through
-   a buffer. All three references come from the first dispatch's GPU writes. */
-static NSString *const source =
-    @"#include <metal_stdlib>\n"
-     "using namespace metal;\n"
-     "struct Args {\n"
-     "    device uint *result [[id(0)]];\n"
-     "    texture2d<float> image [[id(1)]];\n"
-     "    sampler filter [[id(2)]];\n"
-     "};\n"
-     "kernel void bind_result(device const Args &input [[buffer(0)]],\n"
-     "                        device Args &output [[buffer(1)]]) {\n"
-     "    output.result = input.result;\n"
-     "    output.image = input.image;\n"
-     "    output.filter = input.filter;\n"
-     "}\n"
-     "kernel void write_result(device const Args &args [[buffer(0)]],\n"
-     "                         uint index [[thread_position_in_grid]]) {\n"
-     "    float sample = args.image.sample(args.filter, float2(0.5), level(0)).r;\n"
-     "    args.result[index] = 0x31415900u + uint(rint(sample * 256.0f)) + index;\n"
-     "}\n";
+#include "metal_tier2_shader.h"
 
 static void describe_device(id<MTLDevice> device) {
     printf("Metal device: %s, Tier %u, Mac2 %s, barycentrics %s\n",
@@ -75,7 +55,7 @@ static int run(id<MTLDevice> device) {
     MTLCompileOptions *options = [MTLCompileOptions new];
     options.languageVersion = MTLLanguageVersion2_3;
     NSError *error = nil;
-    id<MTLLibrary> library = [device newLibraryWithSource:source options:options error:&error];
+    id<MTLLibrary> library = [device newLibraryWithSource:hv_metal_tier2_source options:options error:&error];
     if (!library) { fprintf(stderr, "Metal library: %s\n", error.localizedDescription.UTF8String); return 1; }
     id<MTLFunction> bind = [library newFunctionWithName:@"bind_result"];
     id<MTLFunction> write = [library newFunctionWithName:@"write_result"];
@@ -159,7 +139,7 @@ static int run(id<MTLDevice> device) {
     }
     const uint32_t *data = result.contents;
     for (NSUInteger index = 0; index < words; index++) {
-        uint32_t expected = 0x31415900u + 128u + (uint32_t)index;
+        uint32_t expected = HV_METAL_TIER2_EXPECTED_WORD + (uint32_t)index;
         if (data[index] != expected) {
             fprintf(stderr, "GPU result word %lu: expected %08x, received %08x\n", (unsigned long)index, expected, data[index]);
             return 1;
