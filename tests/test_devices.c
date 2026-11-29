@@ -8,6 +8,7 @@
 #include "sysreg.h"
 #include "vmapple.h"
 #include "pvg_lite.h"
+#include "pvg_info.h"
 
 DECLARE_PROGRAM(p_timer_irq);
 DECLARE_PROGRAM(p_uart);
@@ -50,6 +51,26 @@ static void wr16(uint64_t pa, uint16_t v) { hv_phys_write(&m, pa, &v, 2); }
 static void wr8(uint64_t pa, uint8_t v) { hv_phys_write(&m, pa, &v, 1); }
 static void wr64(uint64_t pa, uint64_t v) { hv_phys_write(&m, pa, &v, 8); }
 static uint8_t *ram(uint64_t pa) { return hv_phys_ptr(&m, pa, 1); }
+
+static void test_pvg_info(void) {
+    uint8_t reply[32];
+    HvPvgInfoQuery query = {0};
+    uint32_t address_request[] = {11, 22, 24, 0};
+    const uint8_t *request = (const uint8_t *)address_request;
+    check("PVG buffer address query decoded", hv_pvg_info_decode(461, request, sizeof address_request, &query), 1);
+    check("PVG buffer address query ref", query.resource, 11);
+    check("PVG buffer address query destination", query.destination, 22);
+    check("PVG host address fits in final eight bytes", hv_pvg_info_reply(reply, sizeof reply, &query) == reply + 24, 1);
+    check("PVG truncated address query rejected", hv_pvg_info_decode(461, request, sizeof address_request - 1, &query), 0);
+    check("PVG identifier query needs its kind field", hv_pvg_info_decode(460, request, sizeof address_request, &query), 0);
+
+    address_request[2] = 16;
+    check("PVG resource ID query decoded", hv_pvg_info_decode(462, request, sizeof address_request, &query), 1);
+    check("PVG resource ID and index fit in final sixteen bytes", hv_pvg_info_reply(reply, sizeof reply, &query) == reply + 16, 1);
+    check("PVG oversized reply rejected", hv_pvg_info_reply(reply, sizeof reply - 1, &query) == NULL, 1);
+    query.offset = UINT64_MAX;
+    check("PVG overflowing reply offset rejected", hv_pvg_info_reply(reply, sizeof reply, &query) == NULL, 1);
+}
 
 static void test_pvg_surface_pages(void) {
     const uint64_t base = VMAPPLE_MEM + 0x5000000;
@@ -643,6 +664,7 @@ int main(void) {
 
     test_gic();
     test_simple_devices();
+    test_pvg_info();
     test_pvg_surface_pages();
     test_bdif(&root, &aux);
     test_virtio_blk(&aux);

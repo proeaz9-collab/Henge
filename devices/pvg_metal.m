@@ -44,6 +44,7 @@ static int cursor_scale(void) {
 
 #include "pvg_lite.h"
 #include "metallib.h"
+#include "pvg_info.h"
 
 #if !TARGET_OS_IPHONE
 #import <CoreGraphics/CoreGraphics.h>
@@ -2018,36 +2019,29 @@ typedef struct {
    450, {ref, buffer ref, offset}. The guest's Metal puts these real host values
    into its argument buffers. */
 - (void)info:(uint32_t)tag rec:(Rec)r task:(uint32_t)task {
-    uint32_t ref = U32(0), bufref = U32(4);
-    uint64_t off = U64(8);
+    HvPvgInfoQuery query;
+    if (!hv_pvg_info_decode(tag, r.p, r.size, &query)) {
+        [self complain:[NSString stringWithFormat:@"info command %u (%u bytes) skipped", tag, r.size]];
+        return;
+    }
+    HvObject *to = [self object:query.destination task:task];
+    if (to) refresh_pages(self, task, to);
+    uint8_t *out = to ? hv_pvg_info_reply(to->mapped, to->length, &query) : NULL;
     if (tag == 451 || tag == 469) { /* how big a texture would be in a heap: {description, buffer ref, offset} */
-        uint32_t at = tag == 451 ? 0x20 : 0x28;
-        if (r.size < at + 12) return;
+        if (!out) { [self complain:@"heap size query: no buffer"]; return; }
         MTLTextureDescriptor *t = tag == 451 ? descriptor_v1(r.p) : descriptor_v2(r.p);
-        HvObject *to = [self object:U32(at) task:task];
-        refresh_pages(self, task, to);
-        uint64_t where = U64(at + 4);
-        if (!to || !to->mapped || where + 16 > to->length) { [self complain:@"heap size query: no buffer"]; return; }
         MTLSizeAndAlign sa = [device heapTextureSizeAndAlignWithDescriptor:t];
         uint64_t v[2] = {sa.size, sa.align};
-        memcpy(to->mapped + where, v, 16);
+        memcpy(out, v, sizeof v);
         return;
     }
-    if (tag == 460) { /* an object's identifier: {ref, kind, buffer ref, offset} */
-        bufref = U32(8);
-        off = U64(12);
-    }
-    HvObject *to = [self object:bufref task:task];
-    if (to) refresh_pages(self, task, to);
-    uint8_t *out = to && to->mapped && off + 28 <= to->length ? to->mapped + off : NULL;
-    id obj = [self get:ref task:task];
+    uint32_t ref = query.resource;
+    id obj = out ? [self get:ref task:task] : nil;
     if (!out || !obj) {
-        [self complain:[NSString stringWithFormat:@"info %u: ref %u buffer %u (%s, %llu bytes) offset %llu: %s", tag, ref, bufref,
-                        !to ? "unknown" : to->mapped ? "mapped" : "not mapped", to ? to->length : 0, off, out ? "no object" : "no buffer"]];
+        [self complain:[NSString stringWithFormat:@"info %u: ref %u buffer %u (%s, %llu bytes) offset %llu: %s", tag, ref, query.destination,
+                        !to ? "unknown" : to->mapped ? "mapped" : "not mapped", to ? to->length : 0, query.offset, out ? "no object" : "no buffer"]];
         return;
     }
-    SEL index_sel = sel_registerName("resourceIndex");
-    uint64_t index = [obj respondsToSelector:index_sel] ? ((uint64_t (*)(id, SEL))objc_msgSend)(obj, index_sel) : 0;
     switch (tag) {
     case 460: {
         SEL sel = sel_registerName("uniqueIdentifier");
@@ -2078,19 +2072,23 @@ typedef struct {
         break;
     }
     case 461: { /* buffer */
+        if (![obj respondsToSelector:@selector(gpuAddress)]) { [self complain:@"buffer info: no GPU address"]; break; }
         uint64_t a = [(id<MTLBuffer>)obj gpuAddress];
         memcpy(out, &a, 8);
         break;
     }
     case 462: case 464: case 466: case 467: case 468: { /* texture, sampler, render, compute, depth-stencil */
+        if (![obj respondsToSelector:@selector(gpuResourceID)]) {
+            [self complain:[NSString stringWithFormat:@"info %u: resource has no GPU ID", tag]];
+            break;
+        }
         MTLResourceID id_ = ((MTLResourceID (*)(id, SEL))objc_msgSend)(obj, @selector(gpuResourceID));
+        SEL index_sel = sel_registerName("resourceIndex");
+        uint64_t index = [obj respondsToSelector:index_sel] ? ((uint64_t (*)(id, SEL))objc_msgSend)(obj, index_sel) : 0;
         memcpy(out, &id_, 8);
         memcpy(out + 8, &index, 8);
         break;
     }
-    default:
-        [self complain:[NSString stringWithFormat:@"info command %u (%u bytes) skipped", tag, r.size]];
-        break;
     }
 }
 
