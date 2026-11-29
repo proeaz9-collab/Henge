@@ -7,12 +7,17 @@ on:
 
 jobs:
   metal:
-    runs-on: xcode-27
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15, macos-26, xcode-27]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - name: Build and run the Metal test
         run: |
+          sw_vers
           make build/test_metal_tier2
           status=0
           build/test_metal_tier2 || status=$?

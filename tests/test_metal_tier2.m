@@ -1,8 +1,10 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <objc/runtime.h>
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* The second dispatch can reach the result only through an argument buffer
@@ -20,7 +22,31 @@ static NSString *const source =
      "    args.result[index] = 0x31415900u + index;\n"
      "}\n";
 
+static void describe_device(id<MTLDevice> device) {
+    printf("Metal device: %s, Tier %u, Mac2 %s, barycentrics %s\n",
+           device.name.UTF8String, device.argumentBuffersSupport == MTLArgumentBuffersTier2 ? 2u : 1u,
+           [device supportsFamily:MTLGPUFamilyMac2] ? "yes" : "no",
+           device.supportsShaderBarycentricCoordinates ? "yes" : "no");
+
+    const char *selectors[] = {"argumentBuffersSupport", "indirectArgumentBufferCapabilities",
+                               "newIndirectArgumentBufferLayoutWithStructType:", "indirectArgumentBufferDecodingData",
+                               "setIndirectArgumentBufferDecodingData:", "featureProfile"};
+    for (Class cls = object_getClass(device); cls; cls = class_getSuperclass(cls)) {
+        unsigned int count = 0;
+        Method *methods = class_copyMethodList(cls, &count);
+        for (unsigned int i = 0; i < count; i++) {
+            const char *method = sel_getName(method_getName(methods[i]));
+            for (size_t j = 0; j < sizeof selectors / sizeof selectors[0]; j++) {
+                if (!strcmp(method, selectors[j]))
+                    printf("%s %s\n", class_getName(cls), method);
+            }
+        }
+        free(methods);
+    }
+}
+
 static int run(id<MTLDevice> device) {
+    describe_device(device);
     if (device.argumentBuffersSupport != MTLArgumentBuffersTier2) {
         fprintf(stderr, "%s reports no Metal Argument Buffers Tier 2\n", device.name.UTF8String);
         return 77;
