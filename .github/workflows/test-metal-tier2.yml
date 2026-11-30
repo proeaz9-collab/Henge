@@ -35,11 +35,20 @@ jobs:
       - name: Build the Monterey probe and check its shader
         if: matrix.runner == 'macos-15'
         run: |
+          df -Pk "$RUNNER_TEMP"
           make build/test_metal_monterey
           status=0
           build/test_metal_monterey || status=$?
           test "$status" -eq 77
           build/test_metal_monterey --check-shader
+          tar -C build -czf "$RUNNER_TEMP/monterey-metal-guest-test.tar.gz" test_metal_monterey
+      - name: Upload the Monterey guest test executable
+        if: matrix.runner == 'macos-15'
+        uses: actions/upload-artifact@v4
+        with:
+          name: monterey-metal-guest-test
+          path: ${{ runner.temp }}/monterey-metal-guest-test.tar.gz
+          if-no-files-found: error
       - name: Check Blender's Metal window on Sequoia
         if: matrix.runner == 'macos-15'
         timeout-minutes: 6
