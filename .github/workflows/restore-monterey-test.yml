@@ -1,0 +1,61 @@
+name: Restore Monterey in Henge
+
+on:
+  push:
+    branches: [metal-tier2]
+    paths: [.github/workflows/restore-monterey-test.yml]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  restore:
+    runs-on: macos-15
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the Mac test host
+        run: |
+          brew install libslirp
+          make -j2 build/hengevm
+      - name: Prepare a blank virtual Mac
+        run: |
+          work="$RUNNER_TEMP/henge-monterey"
+          mkdir "$work"
+          available=$(df -Pk "$work" | awk 'NR==2 {print $4}')
+          test "$available" -ge 39845888
+          cat > "$work/FetchROM.swift" <<'SWIFT'
+          import Foundation
+
+          @main
+          struct FetchROM {
+              static func main() async throws {
+                  try await BootROM.download().write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+              }
+          }
+          SWIFT
+          swiftc "$work/FetchROM.swift" ios/Henge/BootROM.swift -o "$work/fetch-rom"
+          "$work/fetch-rom" "$work/boot.rom"
+          python3 - "$work" <<'PY'
+          import pathlib, secrets, sys
+
+          folder = pathlib.Path(sys.argv[1])
+          with (folder / "disk.img").open("wb") as disk:
+              disk.truncate(64 << 30)
+          with (folder / "aux.img").open("wb") as aux:
+              aux.write(bytes.fromhex("a5d5b3fe97ad1d2701000000000000000100000000000000"))
+              aux.truncate(33570816)
+          (folder / "ecid").write_text(str(secrets.randbelow(2**61) + 2**40))
+          PY
+          url=https://updates.cdn-apple.com/2022FallFCS/fullrestores/012-40537/0EC7C669-13E9-49FB-BD64-9EECC1D174B2/UniversalMac_12.6_21G115_Restore.ipsw
+          curl -fL -sS --retry 2 --max-time 900 "$url" -o "$work/Monterey.ipsw"
+          test "$(stat -f %z "$work/Monterey.ipsw")" -eq 14081739387
+      - name: Restore Monterey 12.6 using Henge's iOS graphics backend
+        run: |
+          work="$RUNNER_TEMP/henge-monterey"
+          ulimit -s 65520
+          export HV_INSTALL_STOP_AT_END=1 HV_WRITE_CACHE=0
+          build/hengevm --phone --rom "$work/boot.rom" --disk "$work/disk.img" --aux "$work/aux.img" \
+            --ecid "$(cat "$work/ecid")" --ram 3072 --cpus 2 --install "$work/Monterey.ipsw" 2>&1 | tee "$work/restore.log"
+          grep -Fx 'hengevm: install: done' "$work/restore.log"
