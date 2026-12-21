@@ -74,6 +74,7 @@ long henge_vm_balloon(long target_mb);
 /* Progress, for the session screen. */
 uint64_t henge_vm_blocks(void);            /* blocks the CPUs entered */
 uint64_t henge_vm_net_frames(int sent);    /* Ethernet frames out (sent = 1) and in */
+void henge_vm_dhcp(uint64_t *sent, uint64_t *received, uint64_t *dropped);
 void henge_vm_net_bytes(uint64_t *sent, uint64_t *received); /* byte counts for the running Mac */
 /* Sends the Mac left the checksum of to Henge, those of many TCP segments it passed on whole, and the receive
    buffers the Mac got frames in (several consecutive TCP segments can share one). */

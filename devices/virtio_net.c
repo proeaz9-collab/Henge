@@ -138,11 +138,25 @@ static int group_tcp(const uint8_t *const *frames, const uint32_t *lens, int cou
    computed afresh for TCP and UDP over IPv4 and IPv6, whatever the guest left in the field; else as
    the virtio spec says, the field holding the sum's start. */
 static void finish_checksum(uint8_t *f, uint32_t len, uint32_t start, uint32_t off) {
-    if (start >= len || off > len - start || len - start - off < 2) return;
+    if (len < 14 || start >= len || off > len - start || len - start - off < 2) return;
     uint8_t *l4 = f + start, *field = l4 + off;
     uint32_t l4len = len - start, sum;
     int proto = off == 16 ? 6 : off == 6 ? 17 : 0;
+    /* A virtqueue can include Ethernet padding beyond the IP datagram. It
+       belongs in neither the transport pseudo-header nor the checksum. */
     uint16_t type = net16(f + 12);
+    if (type == 0x0800 && start >= 34) {
+        uint32_t end = 14u + net16(f + 16);
+        if (end >= start && end <= len) l4len = end - start;
+    } else if (type == 0x86dd && start >= 54 && net16(f + 18)) {
+        uint32_t end = 54u + net16(f + 18);
+        if (end >= start && end <= len) l4len = end - start;
+    }
+    if (proto == 17 && l4len >= 8) {
+        uint32_t udp = net16(l4 + 4);
+        if (udp >= 8 && udp < l4len) l4len = udp;
+    }
+    if (off + 2 > l4len) return;
     if (proto && type == 0x0800 && start >= 34 && (f[14] >> 4) == 4 && f[23] == proto)
         sum = checksum_sum(f + 26, 8) + (uint32_t)proto + l4len;
     else if (proto && type == 0x86dd && start >= 54 && (f[14] >> 4) == 6)
@@ -172,6 +186,15 @@ static void finish_tx(HvVirtioNet *n, uint8_t *f, uint32_t len, const NetHeader 
     }
 }
 
+/* Only count the guest's DHCPv4 exchange, without logging addresses. */
+static int dhcp_packet(const uint8_t *f, uint32_t len, uint16_t source) {
+    if (len < 42 || net16(f + 12) != 0x0800 || (f[14] >> 4) != 4 ||
+        f[23] != 17 || (net16(f + 20) & 0x1fff)) return 0;
+    uint32_t udp = 14 + 4u * (f[14] & 15);
+    return udp >= 34 && udp + 8 <= len && net16(f + udp) == source &&
+           net16(f + udp + 2) == (source == 68 ? 67 : 68);
+}
+
 static void notify(HvVirtio *v, int q) {
     HvVirtioNet *n = v->dev;
     if (q != TXQ) return; /* new receive buffers: nothing waiting to deliver */
@@ -183,6 +206,7 @@ static void notify(HvVirtio *v, int q) {
         uint32_t got = hv_virtq_read(v, &e, 0, &h, HDR_LEN);
         uint32_t len = hv_virtq_read(v, &e, HDR_LEN, frame, sizeof frame);
         if (got == HDR_LEN && (h.flags || h.gso_type)) finish_tx(n, frame, len, &h);
+        if (dhcp_packet(frame, len, 68)) n->dhcp_tx++;
         if (n->transmit) n->transmit(n->opaque, frame, len);
         n->tx_frames++;
         n->tx_bytes += len;
@@ -216,6 +240,7 @@ static int push_rx(HvVirtioNet *n, const uint8_t *const *frames, const uint32_t 
         hv_virtq_write(v, &e, HDR_LEN, frame, len) != len) goto drop;
     hv_virtq_push(v, RXQ, &e, HDR_LEN + len);
     *notify = 1;
+    if (dhcp_packet(frame, len, 67)) n->dhcp_rx++;
     n->rx_frames += consumed;
     n->rx_buffers++;
     /* The counters measure the original Ethernet traffic. */
@@ -254,7 +279,10 @@ HvVirtioNet *hv_virtio_net_create(HvMachine *m, HvPcie *bus, const uint8_t mac[6
     HvVirtio *v = &n->vio;
     /* HV_NET_NO_OFFLOAD=1: the guest checksums and cuts up what it sends itself, as before build 156. */
     uint64_t send = getenv("HV_NET_NO_OFFLOAD") ? 0 : F_CSUM | F_HOST_TSO4;
-    hv_virtio_init(v, m, 1, 0x020000, 2, F_MAC | F_STATUS | F_GUEST_CSUM | F_GUEST_TSO4 | send);
+    const char *compat = getenv("HV_NET_COMPAT");
+    n->compat = compat && !strcmp(compat, "1");
+    uint64_t offloads = n->compat ? 0 : (F_GUEST_CSUM | F_GUEST_TSO4 | send);
+    hv_virtio_init(v, m, 1, 0x020000, 2, F_MAC | F_STATUS | offloads);
     v->dev = n;
     v->notify = notify;
     memcpy(v->config, mac, 6);

@@ -134,7 +134,7 @@ static void enqueue_to_guest(const uint8_t *data, uint32_t len) {
     if (wake) rx_wake_pending = 1;
     pthread_mutex_unlock(&to_guest.mu);
     if (!wake) return;
-    if (on_net_thread && !rx_wake_now()) rx_wake_deferred = 1;
+    if (on_net_thread && !net->compat && !rx_wake_now()) rx_wake_deferred = 1;
     else hv_machine_wake(machine);
 }
 
@@ -438,9 +438,10 @@ void hv_net_poll(void) {
         }
         pthread_mutex_unlock(&to_guest.mu);
         if (!n) return;
+        uint64_t dropped = net->rx_dropped;
         int sent = hv_virtio_net_receive_batch(net, frames, lens, n);
         if (sent <= 0) return; /* no buffer posted yet: try again later */
-        hv_net_rx_frames += (uint32_t)sent;
+        hv_net_rx_frames += (uint32_t)sent - (net->rx_dropped - dropped);
         pthread_mutex_lock(&to_guest.mu);
         to_guest.head += (uint32_t)sent;
         pthread_mutex_unlock(&to_guest.mu);
@@ -456,7 +457,7 @@ int hv_net_attach(HvMachine *m, HvVirtioNet *n) {
     hv_dns_proxy_start();
     hv_net_tx_frames = hv_net_rx_frames = 0;
     wait_stats = (HvNetWaitStats){0};
-    rx_wake_pending = 0;
+    rx_wake_pending = rx_wake_deferred = 0;
     pthread_mutex_init(&to_guest.mu, NULL);
     pthread_mutex_init(&to_host.mu, NULL);
     queues_initialized = 1;

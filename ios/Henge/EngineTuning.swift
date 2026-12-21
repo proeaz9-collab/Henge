@@ -215,6 +215,9 @@ enum EngineTuning {
                  on: "background", off: "off", defaultOn: false),
         ]),
         KnobSection(title: "Host and measuring", symbol: "network", knobs: [
+            Knob(name: "HV_NET_COMPAT", title: "Ethernet compatibility",
+                 detail: "Let macOS handle checksums and segmentation and wake the guest on the first incoming packet. May reduce throughput. Shut down the Mac and boot again after changing this.",
+                 on: "1", off: "0", defaultOn: true),
             Knob(name: "HV_DNS_PROXY", title: "Answer DNS through the host",
                  detail: "The guest's resolver asks the host's, which knows what the NAT answered.",
                  on: "1", off: "0", defaultOn: true),

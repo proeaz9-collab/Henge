@@ -11,6 +11,8 @@ typedef struct HvVirtioNet {
     void (*transmit)(void *opaque, const uint8_t *frame, uint32_t len);
     void *opaque;
     uint64_t tx_frames, rx_frames, rx_dropped;
+    uint64_t dhcp_tx, dhcp_rx;
+    int compat; /* fixed at feature negotiation for this boot */
     uint64_t tx_bytes, rx_bytes; /* Ethernet frames, excluding the virtio header */
     uint64_t rx_buffers;         /* completed receive chains carrying Ethernet data */
     uint64_t tx_checksums, tx_joined; /* sends whose checksum the device finished, and those of many segments */
