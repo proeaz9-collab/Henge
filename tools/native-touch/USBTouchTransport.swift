@@ -236,8 +236,12 @@ final class USBTouchTransport {
                source rather than to check it. Waited on as a phase, it timed out a screen the
                guest had already adopted, and reported it as "no touch" -- the state this setting
                was stuck in. It is recorded here, and the digitizer's own reports are the test. */
+            #if HENGE_LEGACY_MAC_SDK
+            note = mapper.serviceDescription
+            #else
             note = "the screen reports \(Self.screenSaysTouch(displayID) ? "multi-touch" : "no touch"); "
                 + mapper.serviceDescription
+            #endif
             active = true
         } catch {
             await stop()
@@ -257,17 +261,19 @@ final class USBTouchTransport {
         }
     }
 
+    #if !HENGE_LEGACY_MAC_SDK
     /// macOS 27's own answer about one screen. Read once, for the log: see the note in
     /// `start` about why it is not a gate. A guest older than 27 has no such API at all.
     private static func screenSaysTouch(_ displayID: CGDirectDisplayID) -> Bool {
         if #available(macOS 27.0, *) {
-            return NSScreen.screens.contains {
-                ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID
-                    && $0.touchCapabilities.contains(.multiTouch)
-            }
+            return NSScreen.screens.contains(where: { screen in
+                (screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == displayID
+                    && screen.touchCapabilities.contains(.multiTouch)
+            })
         }
         return false
     }
+    #endif
 
     func send(_ report: Data) async throws {
         guard active, report.count == 32 else { throw CocoaError(.featureUnsupported) }

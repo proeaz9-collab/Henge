@@ -62,9 +62,11 @@ $(B)/henge-agent: tools/henge-agent.m
 	codesign -f -s - $@
 
 # Guest-side native-touch companion: publishes Henge's emulated USB touchscreen.
-$(B)/henge-touch-agent: tools/henge-touch-agent.swift tools/native-touch/*.swift
+$(B)/henge-touch-agent: tools/henge-touch-agent.swift tools/native-touch/*.swift Makefile
 	@mkdir -p $(B)
-	env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx swiftc -parse-as-library -target arm64-apple-macos15.0 -O tools/henge-touch-agent.swift tools/native-touch/*.swift -o $@
+	@sdk=$$(xcrun --sdk macosx --show-sdk-version) || exit 1; \
+	flags=""; if [ "$${sdk%%.*}" -lt 27 ]; then flags="-D HENGE_LEGACY_MAC_SDK"; fi; \
+	env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx swiftc $$flags -parse-as-library -target arm64-apple-macos15.0 -O tools/henge-touch-agent.swift tools/native-touch/*.swift -o $@
 	codesign -f -s - $@
 
 # Repackage on each invocation so changed signing settings cannot reuse an old profile.

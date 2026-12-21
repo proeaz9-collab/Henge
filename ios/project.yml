@@ -16,6 +16,9 @@ settings:
     ONLY_ACTIVE_ARCH: YES
     ENABLE_BITCODE: NO
     SWIFT_VERSION: "5.0"
+    # Xcode 26 lacks SwiftUI's external display accessory even with a runtime guard.
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphoneos26*]": "$(inherited) HENGE_LEGACY_IOS_SDK"
+    "SWIFT_ACTIVE_COMPILATION_CONDITIONS[sdk=iphonesimulator26*]": "$(inherited) HENGE_LEGACY_IOS_SDK"
     SWIFT_OPTIMIZATION_LEVEL: "-O"
     GCC_OPTIMIZATION_LEVEL: "3"
     CLANG_C_LANGUAGE_STANDARD: c11
