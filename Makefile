@@ -230,7 +230,7 @@ IOS_COMPAT = -I$(CURDIR)/ios/compat/include
 IOS_CFLAGS = -std=c11 -Wall -Wextra -O3 -g -mcpu=apple-a14 -Icore -Ihost -Idevices -I$(IOS_DEPS)/include/slirp $(IOS_COMPAT)
 IB ?= $(if $(filter iphonesimulator,$(IOS_SDK_NAME)),build/ios-sim,build/ios)
 IOS_STUBS ?= 0
-IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/legacy_vmm.c host/legacy_vmm_policy.c host/snapshot.c host/dt_fixup.c host/net_wait.c host/dns_proxy.c host/share.c host/native_touch.c host/audio_mac.c host/hvsparse.c host/diskgrow.c host/usb_host.c \
+IOS_SRC = $(wildcard core/*.c) host/prof_ios.c host/jit_region.c host/disk.c host/vm.c host/legacy_vmm.c host/legacy_vmm_policy.c host/snapshot.c host/dt_fixup.c host/dns_proxy.c host/share.c host/native_touch.c host/audio_mac.c host/hvsparse.c host/diskgrow.c host/usb_host.c \
           $(filter-out devices/pvg_mac.m,$(wildcard devices/*.c))
 ifneq ($(IOS_STUBS),1)
 IOS_SRC += host/net_slirp.c

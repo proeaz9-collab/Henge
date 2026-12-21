@@ -16,7 +16,7 @@ typedef struct {
     void *context;
 } Resolver;
 static atomic_int immediate, active, started, sent, block_send, release_send, stopped;
-static atomic_int fail_lookup, forwarded;
+static atomic_int fail_lookup;
 static int failures;
 /* The standalone resolver test supplies the engine's runtime settings. */
 int hv_knob[HV_K_COUNT];
@@ -52,8 +52,7 @@ void DNSServiceRefDeallocate(DNSServiceRef ref) {
     atomic_fetch_sub(&active, 1);
 }
 static void send_frame(const uint8_t *frame, uint32_t len, int to_guest) {
-    if (len < 54 || (!!(frame[44] & 0x80) != !!to_guest)) exit(1);
-    if (!to_guest) atomic_fetch_add(&forwarded, 1);
+    if (!to_guest || len < 54 || !(frame[44] & 0x80)) exit(1);
     atomic_fetch_add(&sent, 1);
     while (atomic_load(&block_send) && !atomic_load(&release_send)) usleep(1000);
 }
@@ -141,14 +140,6 @@ int main(void) {
     check("resolver falls back after consecutive failures", !hv_dns_proxy_on());
     check("fallback passes queries to libslirp", !hv_dns_proxy_take(packet, 14 + iplen, send_frame));
     hv_dns_proxy_stop();
-
-    check("failed queries are retried through NAT", atomic_load(&forwarded) == 16);
-    check("preference survives an outage", hv_knob[HV_K_DNSPROXY] == 1);
-    hv_dns_proxy_retry();
-    check("network change restores system DNS", hv_dns_proxy_on());
-    hv_knob[HV_K_DNSPROXY] = 0;
-    hv_dns_proxy_retry();
-    check("reconnect respects disabled DNS", !hv_dns_proxy_on());
 
     /* Machine initialization restores the configured knob before network attach. */
     hv_knob[HV_K_DNSPROXY] = 1;

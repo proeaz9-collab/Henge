@@ -374,8 +374,6 @@ static int boot_or_resume(const char *rom, const char *disk, const char *aux, ui
     if (hv_vm_create(&c, err, errlen) != 0) return failed_start();
     if (resume) {
         int restored = hv_snapshot_restore(resume, ident, err, errlen);
-        /* Guest lease and sockets came from the snapshot, NAT was just created. */
-        if (!restored) hv_net_renew();
         /* Used once: from here the Mac runs on and its disk moves past what the file holds. */
         unlink(resume);
         if (restored != 0) {
@@ -558,25 +556,6 @@ uint64_t henge_vm_net_frames(int sent) {
     pthread_rwlock_unlock(&api_lock);
     return result;
 }
-void henge_vm_reconnect(void) {
-    if (!lock_running()) return;
-    hv_net_renew();
-    pthread_rwlock_unlock(&api_lock);
-}
-void henge_vm_dhcp(uint64_t *sent, uint64_t *received, uint64_t *dropped) {
-    *sent = *received = *dropped = 0;
-    if (!lock_running()) return;
-    HvVirtioNet *net = hv_vm_board()->net;
-    if (net) {
-        HvMachine *m = hv_vm_machine();
-        hv_dev_lock(m);
-        *sent = net->dhcp_tx;
-        *received = net->dhcp_rx;
-        *dropped = net->rx_dropped;
-        hv_dev_unlock(m);
-    }
-    pthread_rwlock_unlock(&api_lock);
-}
 void henge_vm_net_bytes(uint64_t *sent, uint64_t *received) {
     *sent = *received = 0;
     if (!lock_running()) return;
@@ -586,20 +565,6 @@ void henge_vm_net_bytes(uint64_t *sent, uint64_t *received) {
         hv_dev_lock(m);
         *sent = net->tx_bytes;
         *received = net->rx_bytes;
-        hv_dev_unlock(m);
-    }
-    pthread_rwlock_unlock(&api_lock);
-}
-void henge_vm_net_offload(uint64_t *checksummed, uint64_t *joined, uint64_t *receive_buffers) {
-    *checksummed = *joined = *receive_buffers = 0;
-    if (!lock_running()) return;
-    HvVirtioNet *net = hv_vm_board()->net;
-    if (net) {
-        HvMachine *m = hv_vm_machine();
-        hv_dev_lock(m);
-        *checksummed = net->tx_checksums;
-        *joined = net->tx_joined;
-        *receive_buffers = net->rx_buffers;
         hv_dev_unlock(m);
     }
     pthread_rwlock_unlock(&api_lock);

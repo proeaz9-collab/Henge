@@ -2,7 +2,6 @@
    cc -Icore -Idevices -Ihost tests/test_net_dhcp.c devices/{virtio,virtio_net}.c \
       host/net_slirp.c $(pkg-config --cflags --libs slirp) -pthread -o build/test_net_dhcp */
 #include "net_slirp.h"
-#include "net_wait.h"
 #include "dns_proxy.h"
 #include <assert.h>
 #include <stdio.h>
@@ -22,12 +21,8 @@ void hv_pci_set_intx(HvPciDev *d, int level) {}
 void hv_dma_written(HvMachine *m, uint64_t pa, uint64_t len) {}
 void hv_machine_wake(HvMachine *m) {}
 void hv_dns_proxy_start(void) {}
-void hv_dns_proxy_retry(void) {}
 void hv_dns_proxy_stop(void) {}
 int hv_dns_proxy_take(const uint8_t *p, uint32_t n, HvDnsSend send) { return 0; }
-void hv_net_wait_reset(void) {}
-int hv_net_wait(struct pollfd *p, int n, int ms, HvNetWaitStats *s) { return poll(p, n, ms); }
-
 static void post(HvVirtq *q, uint64_t address, uint32_t length, uint16_t flags) {
     uint8_t *desc = ram + q->desc;
     memcpy(desc, &address, 8);
@@ -58,9 +53,6 @@ static void exchange(HvVirtioNet *net, int request, int padded) {
     uint8_t opts[] = {99,130,83,99,53,1,request ? 3 : 1,50,4,10,0,2,15,54,4,10,0,2,2,255};
     if (!request) opts[7] = 255;
     memcpy(boot + 236, opts, sizeof opts);
-    if (v->driver_features & 1) {
-        tx[0] = 1; tx[6] = 34; tx[8] = 6; /* NEEDS_CSUM */
-    }
     post(&v->q[1], 4096, 12 + 342 + padded, 0);
     v->notify(v, 1);
     usleep(20000);
@@ -79,12 +71,11 @@ static void exchange(HvVirtioNet *net, int request, int padded) {
 
 int main(void) {
     static HvMachine machine;
-    for (int compat = 0; compat <= 1; compat++) {
-        setenv("HV_NET_COMPAT", compat ? "1" : "0", 1);
+    /* Exercise a second boot in the same process. */
+    for (int boot = 0; boot < 2; boot++) {
         HvVirtioNet *net = hv_virtio_net_create(&machine, NULL, mac);
         HvVirtio *v = &net->vio;
-        assert(net->compat == compat);
-        assert(!!(v->features & 1) == !compat);
+        assert(v->features == (HV_VIRTIO_F_VERSION_1 | (1ull << 5) | (1ull << 16)));
         v->driver_features = v->features;
         v->status = 4;
         for (int i = 0; i < 2; i++)
@@ -96,25 +87,7 @@ int main(void) {
         exchange(net, 0, 2);
         exchange(net, 1, 2);
         puts("padded DHCP lease OK");
-        assert(net->dhcp_tx == 4 && net->dhcp_rx == 4 && !net->rx_dropped);
-        if (compat) {
-            /* Three unanswered requests trigger a single automatic link cycle. */
-            hv_net_poll();
-            net->dhcp_tx += 3;
-            hv_net_poll();
-            assert(v->config[6]);
-            sleep(11);
-        } else {
-            hv_net_renew();
-        }
-        hv_net_poll();
-        assert(!v->config[6]);
-        usleep(1550000);
-        hv_net_poll();
-        assert(v->config[6]);
-        exchange(net, 0, 0);
-        exchange(net, 1, 0);
-        puts("DHCP after reconnect OK");
+        assert(net->tx_frames == 4 && net->rx_frames == 4 && !net->rx_dropped);
         hv_net_detach();
         free(net);
         memset(ram, 0, sizeof ram);

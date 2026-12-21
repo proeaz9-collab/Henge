@@ -638,127 +638,6 @@ static void capture_tx(void *opaque, const uint8_t *frame, uint32_t len) {
     sent_len = len;
 }
 
-/* Two in-order TCP segments with known IP and TCP checksums. The second ends a push. */
-static void test_tcp_receive_offload(int slot, uint64_t bar, uint64_t ring, uint64_t buf) {
-    static const uint8_t first[] = {
-        0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02,
-        0x08, 0x00, 0x45, 0x00, 0x00, 0x38, 0x00, 0x0a, 0x40, 0x00, 0x40, 0x06,
-        0x22, 0xa6, 0x0a, 0x00, 0x02, 0x02, 0x0a, 0x00, 0x02, 0x0f, 0x04, 0x01,
-        0x08, 0xae, 0x00, 0x00, 0x0b, 0xb8, 0x00, 0x00, 0x1f, 0x40, 0x50, 0x10,
-        0x04, 0x00, 0x18, 0xc2, 0x00, 0x00, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66,
-        0x67, 0x68, 0x69, 0x6a, 0x6b, 0x6c, 0x6d, 0x6e, 0x6f, 0x70
-    };
-    uint8_t second[] = {
-        0x02, 0x00, 0x00, 0x00, 0x00, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x02,
-        0x08, 0x00, 0x45, 0x00, 0x00, 0x34, 0x00, 0x0b, 0x40, 0x00, 0x40, 0x06,
-        0x22, 0xa9, 0x0a, 0x00, 0x02, 0x02, 0x0a, 0x00, 0x02, 0x0f, 0x04, 0x01,
-        0x08, 0xae, 0x00, 0x00, 0x0b, 0xc8, 0x00, 0x00, 0x1f, 0x40, 0x50, 0x18,
-        0x04, 0x00, 0xef, 0x87, 0x00, 0x00, 0x71, 0x72, 0x73, 0x74, 0x75, 0x76,
-        0x77, 0x78, 0x79, 0x7a, 0x21, 0x21
-    };
-    const uint8_t *frames[] = {first, second};
-    const uint32_t lens[] = {sizeof first, sizeof second};
-    setup_virtio_features(slot, bar, ring, (1u << 1) | (1u << 7));
-    check("driver negotiated receive offload", (board.net->vio.driver_features & 0x82) == 0x82, 1);
-
-    /* One descriptor holds the virtio header and another holds the Ethernet frame. */
-    put_desc(ring, 0, buf, 12, 3, 1);
-    put_desc(ring, 1, buf + 0x1000, 512, 2, 0);
-    offer(ring, 0);
-    uint64_t prior = board.net->rx_bytes;
-    uint64_t buffers = board.net->rx_buffers;
-    check("two segments received", hv_virtio_net_receive_batch(board.net, frames, lens, 2), 2);
-    check("one receive buffer used", used_idx(ring), 1);
-    check("one completed receive chain", board.net->rx_buffers - buffers, 1);
-    check("partial checksum and TCPv4", rd16(buf), 0x0101);
-    check("receive header length", rd16(buf + 2), 54);
-    check("first TCP payload size", rd16(buf + 4), 16);
-    check("checksum start", rd16(buf + 6), 34);
-    check("checksum offset", rd16(buf + 8), 16);
-    check("one buffer chain", rd16(buf + 10), 1);
-    const uint8_t *f = ram(buf + 0x1000);
-    check("joined IPv4 length", f[16] * 256 + f[17], 68);
-    check("last packet push retained", f[47], 0x18);
-    check("combined TCP checksum seed", f[50] * 256 + f[51], 0x1847);
-    check("combined payload", memcmp(f + 54, "abcdefghijklmnopqrstuvwxyz!!", 28), 0);
-    check("original Ethernet byte count", board.net->rx_bytes - prior, sizeof first + sizeof second);
-
-    put_desc(ring, 2, buf, 12 + sizeof first, 2, 0);
-    offer(ring, 2);
-    check("small receive buffer takes one packet", hv_virtio_net_receive_batch(board.net, frames, lens, 2), 1);
-    check("small buffer gets ordinary header", rd16(buf), 0);
-
-    second[sizeof second - 1] ^= 1;
-    put_desc(ring, 3, buf, 512, 2, 0);
-    offer(ring, 3);
-    check("bad checksum ends a group", hv_virtio_net_receive_batch(board.net, frames, lens, 2), 1);
-    check("ordinary packet still intact", memcmp(ram(buf + 12), first, sizeof first), 0);
-}
-
-/* One's complement sum of big-endian 16-bit words, folded. */
-static uint32_t ones_sum(const uint8_t *p, uint32_t n, uint32_t sum) {
-    for (uint32_t i = 0; i + 1 < n; i += 2) sum += (uint32_t)p[i] << 8 | p[i + 1];
-    if (n & 1) sum += (uint32_t)p[n - 1] << 8;
-    while (sum >> 16) sum = (sum & 0xffff) + (sum >> 16);
-    return sum;
-}
-
-/* A TCP or UDP checksum over IPv4 that checks out. */
-static int l4_valid(const uint8_t *f, uint32_t len, uint32_t proto) {
-    return ones_sum(f + 34, len - 34, ones_sum(f + 26, 8, proto + len - 34)) == 0xffff;
-}
-
-static void put_ipv4(uint8_t *f, uint8_t proto, uint16_t ip_len) {
-    static const uint8_t eth[14] = {0x52, 0x55, 0x0a, 0x00, 0x02, 0x02, 0x02, 0x00, 0x00, 0x00, 0x00, 0x56, 0x08, 0x00};
-    static const uint8_t addrs[8] = {10, 0, 2, 15, 93, 184, 216, 34};
-    memcpy(f, eth, 14);
-    f[14] = 0x45, f[16] = (uint8_t)(ip_len >> 8), f[17] = (uint8_t)ip_len, f[20] = 0x40, f[22] = 64, f[23] = proto;
-    memcpy(f + 26, addrs, 8);
-}
-
-static void put_le16(uint8_t *p, uint16_t v) { p[0] = (uint8_t)v, p[1] = (uint8_t)(v >> 8); }
-
-/* The guest leaves its checksums (F_CSUM) and the cutting up of a TCP send (F_HOST_TSO4) to the device. The
-   send goes on whole, its IPv4 length and header checksum and its TCP checksum made right for all of it. */
-static void test_tcp_send_offload(int slot, uint64_t bar, uint64_t ring, uint64_t buf) {
-    setup_virtio_features(slot, bar, ring, 1u | (1u << 11));
-    check("driver negotiated send offload", (board.net->vio.driver_features & 0x801) == 0x801, 1);
-    uint64_t txq = ring + 0x4000, joined = board.net->tx_joined, summed = board.net->tx_checksums;
-    uint8_t *h = ram(buf), *f = h + 12;
-    const uint32_t len = 54 + 1800;
-    memset(h, 0, 12 + len);
-    h[0] = 1, h[1] = 1; /* NEEDS_CSUM, GSO_TCPV4 */
-    put_le16(h + 2, 54), put_le16(h + 4, 1000), put_le16(h + 6, 34), put_le16(h + 8, 16);
-    put_ipv4(f, 6, 0); /* the length of one segment or none: the device sets it */
-    f[34] = 0xc3, f[35] = 0x50, f[36] = 0x01, f[37] = 0xbb, f[41] = 7, f[46] = 0x50, f[47] = 0x18, f[48] = 0x08;
-    f[50] = 0x12, f[51] = 0x34; /* not the checksum */
-    for (uint32_t i = 0; i < 1800; i++) f[54 + i] = (uint8_t)(i * 7 + 3);
-    put_desc(txq, 0, buf, 12 + len, 0, 0);
-    offer(txq, 0);
-    wr16(bar + 0x3000 + 4, 1);
-    check("whole send handed on", sent_len, len);
-    check("IPv4 length of the whole send", sent[16] * 256 + sent[17], len - 14);
-    check("IPv4 header checksum", ones_sum(sent + 14, 20, 0), 0xffff);
-    check("TCP checksum over the whole send", l4_valid(sent, len, 6), 1);
-    check("payload untouched", sent[54 + 1799], (uint8_t)(1799 * 7 + 3));
-    check("counted as many segments", board.net->tx_joined - joined, 1);
-
-    const uint32_t ulen = 42 + 11;
-    memset(h, 0, 12 + ulen);
-    h[0] = 1;
-    put_le16(h + 6, 34), put_le16(h + 8, 6);
-    put_ipv4(f, 17, (uint16_t)(ulen - 14));
-    f[34] = 0xd4, f[35] = 0x31, f[37] = 53, f[39] = (uint8_t)(ulen - 34), f[40] = 0xab;
-    memcpy(f + 42, "hello world", 11);
-    put_desc(txq, 1, buf, 12 + ulen, 0, 0);
-    offer(txq, 1);
-    wr16(bar + 0x3000 + 4, 1);
-    check("UDP datagram handed on", sent_len, ulen);
-    check("UDP checksum finished", l4_valid(sent, ulen, 17), 1);
-    check("a single datagram joins nothing", board.net->tx_joined - joined, 1);
-    check("both checksums finished here", board.net->tx_checksums - summed, 2);
-}
-
 static void test_virtio_net(void) {
     int slot = (int)find_slot(0x1af4, 0x1041, 0);
     check("virtio-net enumerated", slot >= 0 && slot < 32, 1);
@@ -783,7 +662,7 @@ static void test_virtio_net(void) {
     wr16(bar + 0x3000 + 4, 1);
     check("polled TX completion returned", used_idx(txq), 2);
     check("polled TX frame transmitted", board.net->tx_bytes, 120);
-    check("polled TX skips interrupt", rd8(bar + 0x1000) & 1, 0);
+    check("TX signals every completed batch", rd8(bar + 0x1000) & 1, 1);
     /* receive */
     uint8_t frame[64];
     for (int i = 0; i < 64; i++) frame[i] = (uint8_t)(0xa0 + i);
@@ -802,8 +681,7 @@ static void test_virtio_net(void) {
     memcpy(&used_len, ram(rxq + 0x2000 + 8), 4);
     check("RX used length", used_len, 76);
     check("RX byte count", board.net->rx_bytes, 64);
-    test_tcp_receive_offload(slot, bar, ring, buf);
-    test_tcp_send_offload(slot, bar, ring, buf);
+    check("only MAC, link status and VERSION_1 offered", board.net->vio.features, (1ull << 5) | (1ull << 16) | HV_VIRTIO_F_VERSION_1);
 }
 
 /* The memory balloon: a new target reaches the driver (config change interrupt), inflated 16 KB pages go back

@@ -51,7 +51,6 @@ struct SessionView: View {
     @State private var blocksPerSecond: Double = 0
     @State private var framesOut: UInt64 = 0
     @State private var framesIn: UInt64 = 0
-    @State private var dhcpText = "—"
     @State private var log: [String] = []
     @State private var started = Date()
     @State private var thermalState = ProcessInfo.processInfo.thermalState
@@ -1550,9 +1549,6 @@ struct SessionView: View {
         cpusOn = henge_vm_cpus_on()
         framesOut = henge_vm_net_frames(1)
         framesIn = henge_vm_net_frames(0)
-        var requests: UInt64 = 0, replies: UInt64 = 0, drops: UInt64 = 0
-        henge_vm_dhcp(&requests, &replies, &drops)
-        dhcpText = "\(requests) out · \(replies) in · \(drops) RX drops"
         helperRunning = Sharing.helperRunning
         helperVersion = Sharing.helperVersion
         if mac.softwareIdentity != nil {
@@ -1596,11 +1592,6 @@ struct SessionView: View {
                         SettingsValueRow(title: "Translated code", value: blocksText)
                         SettingsDivider()
                         SettingsValueRow(title: "Network", value: networkText)
-                        SettingsDivider()
-                        SettingsValueRow(title: "DHCP / Ethernet", value: dhcpText)
-                        SettingsDivider()
-                        Button("Reconnect Ethernet") { henge_vm_reconnect() }
-                            .settingsRow()
                         SettingsDivider()
                         SettingsValueRow(title: "Running time", value: upText)
                     }
@@ -2012,8 +2003,6 @@ struct SessionView: View {
                 let sent = henge_vm_net_frames(1), received = henge_vm_net_frames(0)
                 var sentBytes: UInt64 = 0, receivedBytes: UInt64 = 0
                 henge_vm_net_bytes(&sentBytes, &receivedBytes)
-                var sendsChecksummed: UInt64 = 0, sendsWhole: UInt64 = 0, receiveBuffers: UInt64 = 0
-                henge_vm_net_offload(&sendsChecksummed, &sendsWhole, &receiveBuffers)
                 var slowMs: UInt64 = 0, inputMs: UInt64 = 0, loadMs: UInt64 = 0, pointerMs: UInt64 = 0, qosSwitches: UInt64 = 0
                 henge_vm_efficiency(&slowMs, &inputMs, &loadMs, &pointerMs, &qosSwitches)
                 let cpuMilliseconds = clock_gettime_nsec_np(CLOCK_PROCESS_CPUTIME_ID) / 1_000_000
@@ -2023,7 +2012,7 @@ struct SessionView: View {
                 let mouse = HardwareMouse.shared
                 HengeLog.log("perf", "blocks/s \(String(format: "%.0f", blocksPerSecond)), GPU frames/10s \(gpuFrames &- lastGPUFrames), display swaps/10s \(swaps &- lastSwaps) refreshes/10s \(refreshes &- lastRefreshes), "
                              + "network tx \(sent), rx \(received), dns \(henge_vm_dns(0)) answered \(henge_vm_dns(2)) unanswered, "
-                             + "thermal \(Self.thermalLabel(heat)), network bytes tx \(sentBytes), rx \(receivedBytes), sends checksummed here \(sendsChecksummed), of many segments \(sendsWhole), guest receive buffers \(receiveBuffers), process CPU ms \(cpuMilliseconds), "
+                             + "thermal \(Self.thermalLabel(heat)), network bytes tx \(sentBytes), rx \(receivedBytes), process CPU ms \(cpuMilliseconds), "
                              + "Mac CPUs ms on efficiency cores \(slowMs) fast for input \(inputMs) fast for load \(loadMs) pointer class \(pointerMs) switches \(qosSwitches), "
                              + HengeLog.processPowerCounters()
                              + ", mouse moves in \(mouse.movesIn) out \(mouse.stepsOut) buttons \(mouse.buttonsIn) locked \(PointerLock.isLocked ? 1 : 0)"
