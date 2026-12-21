@@ -191,7 +191,9 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
        snapshot of the same window at the same size takes the mapping, not another vm_allocate and a thousand
        remaps. Bounded by count and bytes; a take waits for the buffer's own last command buffer. */
     NSMutableArray *surface_pool; /* HvSurfacePoolEntry, oldest first */
-    uint64_t surface_pool_bytes;
+    uint64_t surface_pool_bytes, pool_limit;
+    double page_interval;
+    BOOL async_present, sync_batches;
     /* Work the GPU has not finished. Stamps are given back in the order they came: the
        GPU's completion handlers run in the order of commit. */
     _Atomic int inflight;
@@ -427,39 +429,17 @@ static double now_seconds(void) {
    reuses its mapping instead of mapping a thousand scattered guest pages again on the GPU worker. On unless asked:
    a mapping handed back while the GPU may still be reading it would show the new window in the old one's pixels,
    so a take waits for the buffer's own last command buffer first. HV_PVG_SURFACE_POOL=0 turns it off. */
-static int surface_pool_on(void) {
-    static _Atomic int on = -1;
-    int v = atomic_load(&on);
-    if (v < 0) {
-        const char *e = getenv("HV_PVG_SURFACE_POOL");
-        v = !e || !*e || strcmp(e, "0") != 0;
-        atomic_store(&on, v);
-    }
-    return v;
+static uint64_t pool_budget(void) {
+    const char *enabled = getenv("HV_PVG_SURFACE_POOL");
+    if (enabled && !strcmp(enabled, "0")) return 0;
+    const char *size = getenv("HV_PVG_POOL_MB");
+    long mb = size ? strtol(size, NULL, 10) : 96;
+    return (uint64_t)(mb > 0 && mb <= 256 ? mb : 96) << 20;
 }
 
-/* HV_PVG_PAGE_CHECK_MS: how often the guest's page table behind a mapped object is compared with the pages this
-   host mapped (`refresh_pages` in exec). 50 ms by default -- the fewest walks the switch offers; 0 compares every
-   exec, which is what it did before. A mapping made from pages the guest has since freed and given to something
-   else is refused late rather than at once: the GPU draws into whatever those pages hold now. */
-static double page_check_seconds(void) {
-    static _Atomic int ms = -1;
-    int v = atomic_load(&ms);
-    if (v < 0) {
-        const char *e = getenv("HV_PVG_PAGE_CHECK_MS");
-        v = e ? atoi(e) : 50;
-        if (v < 0) v = 0;
-        atomic_store(&ms, v);
-    }
-    return (double)v / 1000.0;
-}
-
-/* Whether this object's guest page table is due a comparison (HV_PVG_PAGE_CHECK_MS: 0 compares every exec, which
-   is what exec did before). */
-static BOOL page_check_due(HvObject *o, double *when) {
-    double every = page_check_seconds();
+/* Sample the clock once per resource pass. A zero interval still checks every use. */
+static BOOL page_check_due(double every, double now, double *when) {
     if (every <= 0) return YES;
-    double now = now_seconds();
     if (*when && now - *when < every) return NO;
     *when = now;
     return YES;
@@ -473,15 +453,9 @@ static BOOL page_check_due(HvObject *o, double *when) {
    building, and the next surface to get that mapping id drew over the dead surface's pages (macOS 14
    bootlooped, macOS 27 went to Recovery). The insert is cancelled now and the build re-reads the descriptor it
    builds from; on is the default, and HV_PVG_PRESENT_ASYNC=0 turns it off. */
-static int present_async_on(void) {
-    static _Atomic int on = -1;
-    int v = atomic_load(&on);
-    if (v < 0) {
-        const char *e = getenv("HV_PVG_PRESENT_ASYNC");
-        v = !(e && strcmp(e, "0") == 0);
-        atomic_store(&on, v);
-    }
-    return v;
+static BOOL present_async_on(void) {
+    const char *e = getenv("HV_PVG_PRESENT_ASYNC");
+    return !e || strcmp(e, "0") != 0;
 }
 
 /* A surface kept for reuse: its own buffer (which owns the mapping the pages were remapped into), the page list
@@ -1655,11 +1629,10 @@ static uint32_t *surface_pages(HvPvgLite *lite, uint32_t list, uint64_t n) {
    size. Only a plain one: a surface with a host IOSurface or planes has state of its own that a new description
    would have to rebuild anyway, and the buffer is what took the time. Bounded, and oldest out first. */
 #define SURFACE_POOL_MAX 6
-#define SURFACE_POOL_BYTES (96ull << 20)
 - (void)parkSurface:(HvObject *)s {
     /* Only a surface whose buffer is the mapping of its own guest pages: a surface that fell back to a host
        IOSurface (planar) keeps state of its own that a new description would have to rebuild anyway. */
-    if (!surface_pool_on() || !s || !s->mapping_in_buffer || s->iosurface || s->planar_desc) return;
+    if (!s || !pool_limit || s->length > pool_limit || !s->mapping_in_buffer || s->iosurface || s->planar_desc) return;
     id<MTLBuffer> buffer = (id<MTLBuffer>)s->object;
     if (!buffer) return;
     size_t n = (size_t)(s->length >> 14);
@@ -1670,17 +1643,17 @@ static uint32_t *surface_pages(HvPvgLite *lite, uint32_t list, uint64_t n) {
     e->alloc = s->alloc, e->w = s->surface_w, e->h = s->surface_h, e->fourcc = s->fourcc;
     e->npages = (uint32_t)n;
     if (n) { /* the guest's page numbers: a take has to see its own pages there */
-        e->page_list = calloc(n, sizeof *e->page_list);
+        const uint32_t *src = s->surface_page_list ?: s->pages;
+        if (!src || (s->surface_page_list && s->surface_page_count != n)) return;
+        e->page_list = malloc(n * sizeof *e->page_list);
         if (!e->page_list) return;
-        if (s->surface_page_list) memcpy(e->page_list, s->surface_page_list, n * sizeof *e->page_list);
-        else if (s->pages) memcpy(e->page_list, s->pages, n * sizeof *e->page_list);
-        else { free(e->page_list); return; }
+        memcpy(e->page_list, src, n * sizeof *e->page_list);
     }
     os_unfair_lock_lock(&surface_lock);
     if (!surface_pool) surface_pool = [NSMutableArray new];
     [surface_pool addObject:e];
     surface_pool_bytes += e->length;
-    while (surface_pool.count > SURFACE_POOL_MAX || surface_pool_bytes > SURFACE_POOL_BYTES) {
+    while (surface_pool.count > SURFACE_POOL_MAX || surface_pool_bytes > pool_limit) {
         if (!surface_pool.count) break;
         surface_pool_bytes -= ((HvSurfacePoolEntry *)surface_pool[0])->length;
         [surface_pool removeObjectAtIndex:0];
@@ -1693,7 +1666,7 @@ static uint32_t *surface_pages(HvPvgLite *lite, uint32_t list, uint64_t n) {
    handed back while the GPU may still be reading it. */
 - (id<MTLBuffer>)takePooledSurfaceBuffer:(const uint32_t *)pages count:(uint32_t)n length:(uint64_t)length first:(uint32_t)first
                                      row:(uint64_t)row w:(uint32_t)w h:(uint32_t)h fourcc:(uint32_t)fourcc {
-    if (!surface_pool_on()) return nil;
+    if (!pool_limit || length > pool_limit) return nil;
     id<MTLBuffer> taken = nil;
     os_unfair_lock_lock(&surface_lock);
     for (NSUInteger k = 0; k < surface_pool.count; k++) {
@@ -3120,8 +3093,6 @@ typedef struct {
 /* One exec: {task, resources, buffers}, {ref, flags} per resource, {offset, length} per buffer. */
 /* Commits without waiting: the next batch can be encoded while the GPU does this one. */
 - (void)commit:(id<MTLCommandBuffer>)cb channel:(uint32_t)ch stamp:(uint32_t)stamp complete:(BOOL)complete {
-    static int sync = -1; /* HV_PVG_SYNC: wait for the GPU after every batch */
-    if (sync < 0) sync = getenv("HV_PVG_SYNC") != NULL;
     HvPvgLite *l = lite;
     atomic_fetch_add(&inflight, 1);
     dispatch_group_enter(completions);
@@ -3136,7 +3107,7 @@ typedef struct {
     }];
     [cb commit];
     last_cb = cb;
-    if (sync) [cb waitUntilCompleted];
+    if (sync_batches) [cb waitUntilCompleted];
 }
 
 /* A command that used the GPU not at all, or waited for by others: its stamp after everything before it. */
@@ -3200,11 +3171,12 @@ typedef struct {
             row_uploads++;
         }
     }
+    double checked_at = nres && page_interval > 0 ? now_seconds() : 0;
     for (uint32_t i = 0; i < nres; i++) {
         HvObject *o = [self object:res[i * 2] task:task];
         if (!o) continue;
-        if (o->mapped && page_check_due(o, &o->pages_checked)) refresh_pages(self, task, o);
-        if (o->surface && o->surface->iosurface && page_check_due(o->surface, &o->surface->iosurface_checked)) {
+        if (o->mapped && page_check_due(page_interval, checked_at, &o->pages_checked)) refresh_pages(self, task, o);
+        if (o->surface && o->surface->iosurface && page_check_due(page_interval, checked_at, &o->surface->iosurface_checked)) {
             if (capture && !first_fallback) first_fallback = hv_scroll_trace_now();
             sync_iosurface(o->surface);
         }
@@ -3697,7 +3669,7 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
                touches tables only the worker touches, so it builds here as before. */
             const uint8_t *d = hv_pvg_lite_surface(lite, (uint32_t)mapping);
             uint8_t planes = d ? d[0x3e] : 0;
-            if (present_async_on() && planes < 2) {
+            if (async_present && planes < 2) {
                 [self deferSurface:mapping];
                 return;
             }
@@ -4078,6 +4050,13 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
         r->buildq = dispatch_queue_create("hengevm.surface-build", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
         r->screen_lock = OS_UNFAIR_LOCK_INIT;
         r->surface_lock = OS_UNFAIR_LOCK_INIT;
+        // Snapshot tuning per VM so restarting a Mac picks up Settings changes.
+        r->pool_limit = pool_budget();
+        r->async_present = present_async_on();
+        const char *ms = getenv("HV_PVG_PAGE_CHECK_MS");
+        r->page_interval = ms ? atoi(ms) / 1000.0 : 0.05;
+        const char *wait = getenv("HV_PVG_SYNC");
+        r->sync_batches = wait && strcmp(wait, "0") != 0;
         r->tasks = [NSMutableDictionary new];
         r->mapped_textures = [NSMutableDictionary new];
         r->surfaces = [NSMutableDictionary new];

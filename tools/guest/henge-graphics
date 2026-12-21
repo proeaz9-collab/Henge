@@ -1,0 +1,80 @@
+#!/bin/bash
+# Run inside the macOS guest. No system-wide driver or Blender preference changes.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+root="$HOME/Library/Application Support/Henge/MoltenVK"
+version=v1.4.2
+sdk="$root/$version/MoltenVK/MoltenVK"
+driver="$sdk/dynamic/dylib/macOS"
+digest=f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e
+blender=${BLENDER_BIN:-/Applications/Blender.app/Contents/MacOS/Blender}
+
+die() { echo "$*" >&2; exit 1; }
+
+prepare_driver() {
+    if [[ ! -f "$driver/libMoltenVK.dylib" || ! -f "$driver/MoltenVK_icd.json" ]]; then
+        [[ ! -e "$root/$version" ]] || die "Incomplete installation in $root/$version"
+        mkdir -p "$root"
+        tmp=$(mktemp -d "$root/stage.XXXXXXXX")
+        trap 'rm -rf "$tmp"' EXIT
+        curl -fSL --retry 2 "https://github.com/KhronosGroup/MoltenVK/releases/download/$version/MoltenVK-macos.tar" -o "$tmp/sdk.tar"
+        (cd "$tmp" && echo "$digest  sdk.tar" | shasum -a 256 -c -)
+        mkdir "$tmp/install"
+        tar -xf "$tmp/sdk.tar" -C "$tmp/install" MoltenVK/MoltenVK/include MoltenVK/MoltenVK/dynamic/dylib/macOS
+        mv "$tmp/install" "$root/$version"
+        rm -rf "$tmp"
+        trap - EXIT
+    fi
+    export VK_DRIVER_FILES="$driver/MoltenVK_icd.json"
+    export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
+}
+
+mode=${1:-help}
+if [[ "$mode" == help ]]; then
+    echo "Usage: bash henge-graphics check | run PROGRAM [args...] | blender [metal|vulkan|cpu] [args...]"
+    exit 0
+fi
+shift
+[[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || die "Run in the Apple Silicon macOS guest."
+case "$mode" in
+    check)
+        prepare_driver
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        xcrun clang -std=c11 -I"$sdk/include" "$here/vulkan-check.c" -L"$driver" -lMoltenVK -Wl,-rpath,"$driver" -o "$tmp/check"
+        "$tmp/check"
+        ;;
+    run)
+        [[ $# -gt 0 ]] || die "Specify a Vulkan program."
+        prepare_driver
+        exec "$@"
+        ;;
+    blender)
+        [[ -x "$blender" ]] || die "Copy Blender.app to Applications or set BLENDER_BIN to its executable."
+        backend=${1:-metal}
+        if [[ $# -gt 0 ]]; then shift; fi
+        mkdir -p "$HOME/Library/Logs/Henge"
+        log=$(mktemp "$HOME/Library/Logs/Henge/blender.XXXXXXXX")
+        echo "Blender log: $log"
+        exec > >(tee "$log") 2>&1
+        sw_vers
+        "$blender" --version
+        case "$backend" in
+            metal|vulkan)
+                if [[ "$backend" == vulkan ]]; then
+                    help=$("$blender" --help)
+                    if ! grep -i -A 4 -- '--gpu-backend' <<<"$help" | grep -iqw vulkan; then
+                        die "This Blender build does not list Vulkan. Use blender metal or blender cpu."
+                    fi
+                    prepare_driver
+                fi
+                exec "$blender" --factory-startup --debug-gpu --gpu-backend "$backend" "$@"
+                ;;
+            cpu)
+                exec "$blender" --background --factory-startup --threads 2 "$@" -- --cycles-device CPU
+                ;;
+            *) die "Choose metal, vulkan or cpu." ;;
+        esac
+        ;;
+    *) die "Run with help for usage." ;;
+esac
