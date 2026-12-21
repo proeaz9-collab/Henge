@@ -57,6 +57,46 @@ static int rx_wake_pending; /* under to_guest.mu */
 static int wake_pipe[2] = {-1, -1};
 static pthread_t network_thread;
 static int thread_started, queues_initialized;
+/* Only CPU 0 changes link state. No delayed callback can outlive the VM. */
+static int64_t now_ms(void);
+static atomic_int renew_requested;
+static int64_t link_up_ms, unanswered_since;
+static uint64_t observed_rx, baseline_tx;
+static int retried;
+
+void hv_net_renew(void) {
+    atomic_store(&renew_requested, 1);
+}
+
+static void service_link(void) {
+    if (link_up_ms) {
+        if (now_ms() < link_up_ms) return;
+        link_up_ms = 0;
+        hv_virtio_net_set_link(net, 1);
+        fprintf(stderr, "hengevm: Ethernet reconnected\n");
+    }
+    if (net->dhcp_rx != observed_rx) {
+        observed_rx = net->dhcp_rx;
+        baseline_tx = net->dhcp_tx;
+        unanswered_since = 0;
+        retried = 0;
+    }
+    int renew = atomic_exchange(&renew_requested, 0);
+    /* Retry once on a stalled lease, never flap a healthy or static link. */
+    if (!renew && !retried && net->dhcp_tx > baseline_tx) {
+        int64_t now = now_ms();
+        if (!unanswered_since) unanswered_since = now;
+        renew = net->dhcp_tx - baseline_tx >= 3 && now - unanswered_since >= 10000;
+    }
+    if (!renew) return;
+    retried = 1;
+    baseline_tx = net->dhcp_tx;
+    unanswered_since = 0;
+    hv_dns_proxy_retry();
+    hv_virtio_net_set_link(net, 0);
+    link_up_ms = now_ms() + 1500;
+    fprintf(stderr, "hengevm: renewing Ethernet lease\n");
+}
 static _Atomic int stopping;
 static Timer timers[MAX_TIMERS];
 static struct pollfd pfds[HV_NET_MAX_POLL];
@@ -265,7 +305,9 @@ static void *net_thread(void *unused) {
         npfd = 0;
         pfds[npfd++] = (struct pollfd){wake_pipe[0], POLLIN, 0};
         slirp_pollfds_fill_socket(slirp, &timeout, add_poll, NULL);
-        int r = hv_net_wait(pfds, npfd, (int)timeout, &wait_stats);
+        /* Compatibility mode uses fresh readiness information on every wait. */
+        int r = net->compat ? poll(pfds, (nfds_t)npfd, (int)timeout)
+                            : hv_net_wait(pfds, npfd, (int)timeout, &wait_stats);
         if (pfds[0].revents & POLLIN) {
             char buf[64];
             /* A short read drains the pending wakes. A later write wakes poll again. */
@@ -281,8 +323,10 @@ static void *net_thread(void *unused) {
                 timers[i].expire_ms = -1;
                 slirp_handle_timer(slirp, timers[i].id, timers[i].cb_opaque);
             }
-        /* What the guest sent since. */
-        for (;;) {
+        /* Bound a send burst so a busy guest cannot starve socket reads or
+           timers. The producer only wakes an empty queue, so rearm our pipe. */
+        for (unsigned burst = 0; ; burst++) {
+            if (burst == 64) { notify(NULL); break; }
             pthread_mutex_lock(&to_host.mu);
             Frame f = {0, NULL};
             if (to_host.head != to_host.tail) f = to_host.f[to_host.head++ % QUEUE];
@@ -418,6 +462,7 @@ static void transmit(void *opaque, const uint8_t *frame, uint32_t len) {
 
 void hv_net_poll(void) {
     if (!net) return;
+    service_link();
     enum { BATCH = 64 }; /* more than a 64 KB receive buffer's worth of full segments, so a burst fills one */
     for (;;) {
         const uint8_t *frames[BATCH];
@@ -458,6 +503,10 @@ int hv_net_attach(HvMachine *m, HvVirtioNet *n) {
     hv_net_tx_frames = hv_net_rx_frames = 0;
     wait_stats = (HvNetWaitStats){0};
     rx_wake_pending = rx_wake_deferred = 0;
+    atomic_store(&renew_requested, 0);
+    link_up_ms = unanswered_since = 0;
+    baseline_tx = observed_rx = 0;
+    retried = 0;
     pthread_mutex_init(&to_guest.mu, NULL);
     pthread_mutex_init(&to_host.mu, NULL);
     queues_initialized = 1;

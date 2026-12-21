@@ -374,6 +374,8 @@ static int boot_or_resume(const char *rom, const char *disk, const char *aux, ui
     if (hv_vm_create(&c, err, errlen) != 0) return failed_start();
     if (resume) {
         int restored = hv_snapshot_restore(resume, ident, err, errlen);
+        /* Guest lease and sockets came from the snapshot, NAT was just created. */
+        if (!restored) hv_net_renew();
         /* Used once: from here the Mac runs on and its disk moves past what the file holds. */
         unlink(resume);
         if (restored != 0) {
@@ -555,6 +557,11 @@ uint64_t henge_vm_net_frames(int sent) {
     uint64_t result = state == 1 ? (sent ? hv_net_tx_frames : hv_net_rx_frames) : (sent ? stopped_tx : stopped_rx);
     pthread_rwlock_unlock(&api_lock);
     return result;
+}
+void henge_vm_reconnect(void) {
+    if (!lock_running()) return;
+    hv_net_renew();
+    pthread_rwlock_unlock(&api_lock);
 }
 void henge_vm_dhcp(uint64_t *sent, uint64_t *received, uint64_t *dropped) {
     *sent = *received = *dropped = 0;

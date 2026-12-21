@@ -1599,6 +1599,9 @@ struct SessionView: View {
                         SettingsDivider()
                         SettingsValueRow(title: "DHCP / Ethernet", value: dhcpText)
                         SettingsDivider()
+                        Button("Reconnect Ethernet") { henge_vm_reconnect() }
+                            .settingsRow()
+                        SettingsDivider()
                         SettingsValueRow(title: "Running time", value: upText)
                     }
                     .deskCard()

@@ -22,6 +22,7 @@ void hv_pci_set_intx(HvPciDev *d, int level) {}
 void hv_dma_written(HvMachine *m, uint64_t pa, uint64_t len) {}
 void hv_machine_wake(HvMachine *m) {}
 void hv_dns_proxy_start(void) {}
+void hv_dns_proxy_retry(void) {}
 void hv_dns_proxy_stop(void) {}
 int hv_dns_proxy_take(const uint8_t *p, uint32_t n, HvDnsSend send) { return 0; }
 void hv_net_wait_reset(void) {}
@@ -96,6 +97,24 @@ int main(void) {
         exchange(net, 1, 2);
         puts("padded DHCP lease OK");
         assert(net->dhcp_tx == 4 && net->dhcp_rx == 4 && !net->rx_dropped);
+        if (compat) {
+            /* Three unanswered requests trigger a single automatic link cycle. */
+            hv_net_poll();
+            net->dhcp_tx += 3;
+            hv_net_poll();
+            assert(v->config[6]);
+            sleep(11);
+        } else {
+            hv_net_renew();
+        }
+        hv_net_poll();
+        assert(!v->config[6]);
+        usleep(1550000);
+        hv_net_poll();
+        assert(v->config[6]);
+        exchange(net, 0, 0);
+        exchange(net, 1, 0);
+        puts("DHCP after reconnect OK");
         hv_net_detach();
         free(net);
         memset(ram, 0, sizeof ram);
