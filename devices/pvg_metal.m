@@ -495,6 +495,7 @@ static float hv_half_shown(float v, int mode) { /* what the screen shows for a h
     return mode == 1 ? (v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f) : v;
 }
 
+#include "pvg_info.h"
 #include "pvg_colorprobe.h" /* HV_COLOR_PROBE: what the display is told and shown, for chasing colour problems */
 
 static kern_return_t remap_pages(vm_address_t to, uint8_t *src, uint64_t size) {
@@ -2396,19 +2397,23 @@ typedef struct {
 
 /* One serialized call. Tags are the guest's. */
 - (void)useHeaps:(const uint32_t *)refs count:(uint32_t)n task:(uint32_t)task encoder:(id)e stages:(int)stages {
-    id<MTLHeap> __unsafe_unretained list[64];
-    NSMutableArray *keep = [NSMutableArray new];
-    uint32_t have = 0;
-    for (uint32_t i = 0; i < n && have < 64; i++) {
-        id heap = [self get:refs[i] task:task];
-        if (!heap) continue;
-        [keep addObject:heap];
-        list[have++] = heap;
+    for (uint32_t base = 0; base < n; ) {
+        uint32_t end = base + MIN(n - base, 64u);
+        id<MTLHeap> __unsafe_unretained list[64];
+        NSMutableArray *keep = [NSMutableArray new];
+        uint32_t have = 0;
+        for (uint32_t i = base; i < end; i++) {
+            id heap = [self get:refs[i] task:task];
+            if (!heap) continue;
+            [keep addObject:heap];
+            list[have++] = heap;
+        }
+        base = end;
+        if (!have) continue;
+        if (stages >= 0) [(id<MTLRenderCommandEncoder>)e useHeaps:list count:have stages:(MTLRenderStages)stages];
+        else if ([e conformsToProtocol:@protocol(MTLRenderCommandEncoder)]) [(id<MTLRenderCommandEncoder>)e useHeaps:list count:have];
+        else [(id<MTLComputeCommandEncoder>)e useHeaps:list count:have];
     }
-    if (!have) return;
-    if (stages >= 0) [(id<MTLRenderCommandEncoder>)e useHeaps:list count:have stages:(MTLRenderStages)stages];
-    else if ([e conformsToProtocol:@protocol(MTLRenderCommandEncoder)]) [(id<MTLRenderCommandEncoder>)e useHeaps:list count:have];
-    else [(id<MTLComputeCommandEncoder>)e useHeaps:list count:have];
 }
 
 - (void)render:(id<MTLRenderCommandEncoder>)e tag:(uint32_t)tag rec:(Rec)r task:(uint32_t)task {
@@ -2598,20 +2603,25 @@ typedef struct {
         break;
     }
     case 135: case 137: { /* {count, usage}, or {count, usage 16, stages 16}, then the resources */
+        if (r.size < 8) break;
         uint32_t count = U32(0);
-        if (count > 256 || r.size < 8 + count * 4ull) break;
-        __unsafe_unretained id<MTLResource> items[256];
-        NSMutableArray *keep = [NSMutableArray new];
-        uint32_t have = 0;
-        for (uint32_t i = 0; i < count; i++) {
-            id x = [self get:U32(8 + i * 4) task:task];
-            if (!x || [x conformsToProtocol:@protocol(MTLHeap)]) continue;
-            [keep addObject:x];
-            items[have++] = x;
+        if (r.size < 8 + count * 4ull) break;
+        for (uint32_t base = 0; base < count; ) {
+            uint32_t end = base + MIN(count - base, 256u);
+            __unsafe_unretained id<MTLResource> items[256];
+            NSMutableArray *keep = [NSMutableArray new];
+            uint32_t have = 0;
+            for (uint32_t i = base; i < end; i++) {
+                id x = [self get:U32(8 + i * 4) task:task];
+                if (!x || [x conformsToProtocol:@protocol(MTLHeap)]) continue;
+                [keep addObject:x];
+                items[have++] = x;
+            }
+            base = end;
+            if (!have) continue;
+            if (tag == 135) [e useResources:items count:have usage:(MTLResourceUsage)U32(4)];
+            else [e useResources:items count:have usage:(MTLResourceUsage)U16(4) stages:(MTLRenderStages)U16(6)];
         }
-        if (!have) break;
-        if (tag == 135) [e useResources:items count:have usage:(MTLResourceUsage)U32(4)];
-        else [e useResources:items count:have usage:(MTLResourceUsage)U16(4) stages:(MTLRenderStages)U16(6)];
         break;
     }
     case 165: { /* vertex buffers with stride: {index, count}, {ref, offset, stride}... */
@@ -3014,6 +3024,10 @@ typedef struct {
    450, {ref, buffer ref, offset}. The guest's Metal puts these real host values
    into its argument buffers. */
 - (void)info:(uint32_t)tag rec:(Rec)r task:(uint32_t)task {
+    if (!pvg_reply_size(tag) || r.size < (tag == 460 ? 20u : 16u)) {
+        [self complain:[NSString stringWithFormat:@"unsupported or short info command %u (%u bytes)", tag, r.size]];
+        return;
+    }
     uint32_t ref = U32(0), bufref = U32(4);
     uint64_t off = U64(8);
     if (tag == 451 || tag == 469) { /* how big a texture would be in a heap: {description, buffer ref, offset} */
@@ -3021,9 +3035,9 @@ typedef struct {
         if (r.size < at + 12) return;
         MTLTextureDescriptor *t = tag == 451 ? descriptor_v1(r.p) : descriptor_v2(r.p);
         HvObject *to = [self object:U32(at) task:task];
-        refresh_pages(self, task, to);
+        if (to) refresh_pages(self, task, to);
         uint64_t where = U64(at + 4);
-        if (!to || !to->mapped || where + 16 > to->length) { [self complain:@"heap size query: no buffer"]; return; }
+        if (!to || !to->mapped || !pvg_reply_fits(tag, where, to->length)) { [self complain:@"heap size query: no buffer"]; return; }
         MTLSizeAndAlign sa = [device heapTextureSizeAndAlignWithDescriptor:t];
         uint64_t v[2] = {sa.size, sa.align};
         memcpy(to->mapped + where, v, 16);
@@ -3035,7 +3049,7 @@ typedef struct {
     }
     HvObject *to = [self object:bufref task:task];
     if (to) refresh_pages(self, task, to);
-    uint8_t *out = to && to->mapped && off + 28 <= to->length ? to->mapped + off : NULL;
+    uint8_t *out = to && to->mapped && pvg_reply_fits(tag, off, to->length) ? to->mapped + off : NULL;
     id obj = [self get:ref task:task];
     if (!out || !obj) {
         [self complain:[NSString stringWithFormat:@"info %u: ref %u buffer %u (%s, %llu bytes) offset %llu: %s", tag, ref, bufref,
