@@ -54,6 +54,19 @@ jobs:
       - name: Check for duplicate definitions
         run: python3 tools/check_merge_duplicates.py
 
+      - name: Check Metal replies and compile the guest Tier 2 test
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror tests/test_pvg_info.c -o "$RUNNER_TEMP/check-info"
+          "$RUNNER_TEMP/check-info"
+          bash tools/guest/Henge-Tier2.command --compile-only "$RUNNER_TEMP/Henge-Tier2"
+
+      - name: Upload Apple Silicon macOS guest test
+        uses: actions/upload-artifact@v4
+        with:
+          name: Henge-Tier2-arm64
+          path: ${{ runner.temp }}/Henge-Tier2
+          if-no-files-found: error
+
       - name: Install prebuilt XcodeGen
         timeout-minutes: 5
         working-directory: ${{ runner.temp }}

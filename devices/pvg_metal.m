@@ -72,6 +72,7 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     /* A buffer's guest pages, mapped contiguously. */
     uint8_t *mapped;
     BOOL mapping_in_buffer; /* the buffer over them frees them */
+    BOOL indirect; /* guest obtained a Metal address or texture ID for this object */
     BOOL plain_buffer; /* the object is that buffer */
     uint32_t generation; /* a new mapping since: what was made from it is out of date */
     HvObject *follows; /* made from this one's buffer */
@@ -3049,8 +3050,10 @@ typedef struct {
     }
     HvObject *to = [self object:bufref task:task];
     if (to) refresh_pages(self, task, to);
+    HvObject *source = [self object:ref task:task];
+    if (tag == 461 && source && source->plain_buffer) refresh_pages(self, task, source);
     uint8_t *out = to && to->mapped && pvg_reply_fits(tag, off, to->length) ? to->mapped + off : NULL;
-    id obj = [self get:ref task:task];
+    id obj = source ? source->object : nil;
     if (!out || !obj) {
         [self complain:[NSString stringWithFormat:@"info %u: ref %u buffer %u (%s, %llu bytes) offset %llu: %s", tag, ref, bufref,
                         !to ? "unknown" : to->mapped ? "mapped" : "not mapped", to ? to->length : 0, off, out ? "no object" : "no buffer"]];
@@ -3084,16 +3087,19 @@ typedef struct {
         HvObject *ho = [self object:ref task:task];
         uint64_t a = ho && ho->heap_whole ? ho->heap_whole.gpuAddress : 0;
         (void)h;
+        if (a) source->indirect = YES;
         memcpy(out, &a, 8);
         break;
     }
     case 461: { /* buffer */
         uint64_t a = [(id<MTLBuffer>)obj gpuAddress];
+        if (a) source->indirect = YES;
         memcpy(out, &a, 8);
         break;
     }
     case 462: case 464: case 466: case 467: case 468: { /* texture, sampler, render, compute, depth-stencil */
         MTLResourceID id_ = ((MTLResourceID (*)(id, SEL))objc_msgSend)(obj, @selector(gpuResourceID));
+        if (tag == 462) source->indirect = YES;
         memcpy(out, &id_, 8);
         memcpy(out + 8, &index, 8);
         break;
@@ -3101,6 +3107,26 @@ typedef struct {
     default:
         [self complain:[NSString stringWithFormat:@"info command %u (%u bytes) skipped", tag, r.size]];
         break;
+    }
+}
+
+/* Compute kernels may dereference a buffer or texture without binding it at
+   any encoder slot. Scope residency to the current guest task and submission.
+   Resolve refs again here: remaps can replace the underlying Metal object.
+   Heap declarations precede explicit resource usage so writable views win. */
+- (void)makeIndirectResident:(id<MTLComputeCommandEncoder>)encoder resources:(const uint32_t *)refs
+                       count:(uint32_t)count task:(uint32_t)task {
+    for (uint32_t i = 0; i < count; ++i) {
+        HvObject *o = [self object:refs[2*i] task:task];
+        if (o && o->indirect && o->heap_whole && o->object) [encoder useHeap:o->object];
+    }
+    for (uint32_t i = 0; i < count; ++i) {
+        HvObject *o = [self object:refs[2*i] task:task];
+        if (!o || !o->indirect || o->heap_whole || !o->object) continue;
+        if (![o->object conformsToProtocol:@protocol(MTLResource)]) continue;
+        MTLResourceUsage usage = MTLResourceUsageRead;
+        if (refs[2*i + 1] & 2) usage |= MTLResourceUsageWrite;
+        [encoder useResource:o->object usage:usage];
     }
 }
 
@@ -3152,6 +3178,7 @@ typedef struct {
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     id<MTLBlitCommandEncoder> blit = nil;
     BOOL sync_after = NO;
+    BOOL has_indirect = NO;
     BOOL tally = nres && getenv("HV_PVG_TALLY") != NULL;
     uint64_t capture = hv_scroll_trace_active(), first_fallback = 0;
     /* A private copy of a surface's rows is a snapshot, and the guest goes on drawing into that surface through
@@ -3189,6 +3216,7 @@ typedef struct {
     for (uint32_t i = 0; i < nres; i++) {
         HvObject *o = [self object:res[i * 2] task:task];
         if (!o) continue;
+        if (o->indirect) has_indirect = YES;
         if (o->mapped && page_check_due(page_interval, checked_at, &o->pages_checked)) refresh_pages(self, task, o);
         if (o->surface && o->surface->iosurface && page_check_due(page_interval, checked_at, &o->surface->iosurface_checked)) {
             if (capture && !first_fallback) first_fallback = hv_scroll_trace_now();
@@ -3262,16 +3290,25 @@ typedef struct {
                 uint32_t tag = *(const uint32_t *)q, sz = *(const uint32_t *)(q + 4);
                 if (sz < 8 || q + sz > end) break;
                 Rec r = {q + 8, sz - 8};
-                if (type == 4) [self info:tag rec:r task:task];
+                if (type == 4) {
+                    [self info:tag rec:r task:task];
+                    if (tag == 461 || tag == 462 || tag == 463) has_indirect = YES;
+                }
                 else [self complain:[NSString stringWithFormat:@"encoder type %u command %u (%u bytes) skipped", type, tag, sz]];
                 q += sz;
             }
             continue;
         }
-        if (!e && type == 1) e = [cb computeCommandEncoder], pipeline_set = NO;
+
         if (!e && type == 2) e = [cb blitCommandEncoder];
         etype = type;
         @try {
+            if (!e && type == 1) {
+                e = [cb computeCommandEncoder];
+                pipeline_set = NO;
+                if (has_indirect && device.argumentBuffersSupport == MTLArgumentBuffersTier2)
+                    [self makeIndirectResident:e resources:res count:nres task:task];
+            }
             while (p + 8 <= end) {
                 uint32_t tag, size;
                 memcpy(&tag, p, 4), memcpy(&size, p + 4, 4);
@@ -4058,6 +4095,8 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
         r->lite = lite;
         r->completions = dispatch_group_create();
         r->device = dev;
+        fprintf(stderr, "hengevm: pvg-metal: host argument buffers tier %d\n",
+                dev.argumentBuffersSupport == MTLArgumentBuffersTier2 ? 2 : 1);
         r->queue = [dev newCommandQueueWithMaxCommandBufferCount:64];
         r->worker = dispatch_queue_create("hengevm.pvg", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
         r->presenter = dispatch_queue_create("hengevm.present", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INTERACTIVE, 0));
