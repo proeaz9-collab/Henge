@@ -153,6 +153,8 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
 }
 @end
 
+#import "pvg_compute_resources.h"
+
 @class HvContext;
 
 @interface HvReplay : NSObject {
@@ -193,7 +195,7 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     NSMutableArray *surface_pool; /* HvSurfacePoolEntry, oldest first */
     uint64_t surface_pool_bytes, pool_limit;
     double page_interval;
-    BOOL async_present, sync_batches;
+    BOOL async_present, sync_batches, indirect_resources;
     /* Work the GPU has not finished. Stamps are given back in the order they came: the
        GPU's completion handlers run in the order of commit. */
     _Atomic int inflight;
@@ -3106,25 +3108,18 @@ typedef struct {
     }
 }
 
-/* A GPU kernel can write an address into a nested argument buffer without
-   any CPU gpuAddress query. Use the submission's resource table, which was
-   resolved and refreshed above encoding, rather than tracking info commands.
-   Declare heaps first so later writable views keep their explicit usage. */
-- (void)makeIndirectResident:(id<MTLComputeCommandEncoder>)encoder resources:(const uint32_t *)refs
-                       count:(uint32_t)count task:(uint32_t)task heaps:(BOOL)hasHeaps {
-    id<MTLResource> __unsafe_unretained reads[64];
-    id<MTLResource> __unsafe_unretained writes[64];
-    NSUInteger nr = 0, nw = 0;
-    // Heap bindings must precede resource bindings. Skip this scan for buffer-only jobs.
-    if (hasHeaps) {
-        for (uint32_t i = 0; i < count; ++i) {
-            HvObject *o = [self object:refs[2*i] task:task];
-            if (o && o->heap_whole && o->object) [encoder useHeap:o->object];
-        }
-    }
+/* GPU-written pointers don't require a prior CPU address query. Only the
+   compatibility mode declares every eligible resource in the submission.
+   Build this list lazily once, even when a submission has many encoders. */
+- (HvComputeResources *)computeResources:(const uint32_t *)refs count:(uint32_t)count task:(uint32_t)task {
+    HvComputeResources *list = [HvComputeResources new];
     for (uint32_t i = 0; i < count; ++i) {
         HvObject *o = [self object:refs[2*i] task:task];
         if (!o || !o->object) continue;
+        if (o->heap_whole) {
+            [list->heaps addObject:o->object];
+            continue;
+        }
         id<MTLResource> resource = o->object;
         BOOL writable = (refs[2*i + 1] & 2) != 0;
         if ([resource conformsToProtocol:@protocol(MTLTexture)]) {
@@ -3134,19 +3129,9 @@ typedef struct {
             if (usage && !(usage & (MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite))) continue;
             if (usage && !(usage & MTLTextureUsageShaderWrite)) writable = NO;
         } else if (![resource conformsToProtocol:@protocol(MTLBuffer)]) continue;
-        if (writable) writes[nw++] = resource;
-        else reads[nr++] = resource;
-        if (nr == 64) {
-            [encoder useResources:reads count:nr usage:MTLResourceUsageRead];
-            nr = 0;
-        }
-        if (nw == 64) {
-            [encoder useResources:writes count:nw usage:MTLResourceUsageRead | MTLResourceUsageWrite];
-            nw = 0;
-        }
+        [(writable ? list->writes : list->reads) addObject:resource];
     }
-    if (nr) [encoder useResources:reads count:nr usage:MTLResourceUsageRead];
-    if (nw) [encoder useResources:writes count:nw usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+    return list;
 }
 
 /* One exec: {task, resources, buffers}, {ref, flags} per resource, {offset, length} per buffer. */
@@ -3196,7 +3181,8 @@ typedef struct {
     double t_begin = now_seconds();
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     id<MTLBlitCommandEncoder> blit = nil;
-    BOOL sync_after = NO, has_heaps = NO;
+    BOOL sync_after = NO;
+    HvComputeResources *compute_list = nil;
     BOOL tally = nres && getenv("HV_PVG_TALLY") != NULL;
     uint64_t capture = hv_scroll_trace_active(), first_fallback = 0;
     /* A private copy of a surface's rows is a snapshot, and the guest goes on drawing into that surface through
@@ -3234,7 +3220,6 @@ typedef struct {
     for (uint32_t i = 0; i < nres; i++) {
         HvObject *o = [self object:res[i * 2] task:task];
         if (!o) continue;
-        if (o->heap_whole) has_heaps = YES;
         if (o->mapped && page_check_due(page_interval, checked_at, &o->pages_checked)) refresh_pages(self, task, o);
         if (o->surface && o->surface->iosurface && page_check_due(page_interval, checked_at, &o->surface->iosurface_checked)) {
             if (capture && !first_fallback) first_fallback = hv_scroll_trace_now();
@@ -3308,7 +3293,10 @@ typedef struct {
                 uint32_t tag = *(const uint32_t *)q, sz = *(const uint32_t *)(q + 4);
                 if (sz < 8 || q + sz > end) break;
                 Rec r = {q + 8, sz - 8};
-                if (type == 4) [self info:tag rec:r task:task];
+                if (type == 4) {
+                    compute_list = nil; /* an info query can refresh a buffer mapping */
+                    [self info:tag rec:r task:task];
+                }
                 else [self complain:[NSString stringWithFormat:@"encoder type %u command %u (%u bytes) skipped", type, tag, sz]];
                 q += sz;
             }
@@ -3321,8 +3309,10 @@ typedef struct {
             if (!e && type == 1) {
                 e = [cb computeCommandEncoder];
                 pipeline_set = NO;
-                if (nres)
-                    [self makeIndirectResident:e resources:res count:nres task:task heaps:has_heaps];
+                if (indirect_resources && nres) {
+                    if (!compute_list) compute_list = [self computeResources:res count:nres task:task];
+                    [compute_list bind:e];
+                }
             }
             while (p + 8 <= end) {
                 uint32_t tag, size;
@@ -4123,6 +4113,8 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
         r->async_present = present_async_on();
         const char *ms = getenv("HV_PVG_PAGE_CHECK_MS");
         r->page_interval = ms ? atoi(ms) / 1000.0 : 0.05;
+        const char *indirect = getenv("HV_PVG_INDIRECT_RESOURCES");
+        r->indirect_resources = hv_extended_resources(indirect);
         const char *wait = getenv("HV_PVG_SYNC");
         r->sync_batches = wait && strcmp(wait, "0") != 0;
         r->tasks = [NSMutableDictionary new];
