@@ -78,6 +78,15 @@ def package(args):
                 'LSUIElement': True,
                 'NSLocalNetworkUsageDescription': 'Connect to Henge on your device for the shared folder, clipboard and touch input.',
             }))
+            if args.gl_binary:
+                # Seal the guest renderer and its launchers inside the signed sharing app.
+                gl = sharing_contents / 'Resources' / 'OpenGL'
+                gl.mkdir(parents=True)
+                shutil.copy2(args.gl_binary, gl / 'henge-gl')
+                (gl / 'henge-gl').chmod(0o755)
+                for name in ('henge-graphics', 'OpenGL.command', 'Blender OpenGL.command',
+                             'example.frag', 'vulkan-check.c'):
+                    shutil.copy2(Path(__file__).parent / 'guest' / name, gl / name)
             sign(sharing_app)
 
             # Henge Input: the same binary, run from an input method bundle. macOS tells an
@@ -151,6 +160,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--binary', type=Path, required=True)
     parser.add_argument('--sharing-binary', type=Path)
+    parser.add_argument('--gl-binary', type=Path)
     parser.add_argument('--output', type=Path, required=True)
     parser.add_argument('--bundle-id', default=os.getenv('HENGE_TOUCH_BUNDLE_ID', 'dev.henge.touch-agent'))
     args = parser.parse_args()

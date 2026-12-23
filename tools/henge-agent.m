@@ -31,7 +31,16 @@
 
 // Version 1 introduced Touch Bar streaming. Version 2 also handles the
 // optional plain desktop setting sent with clipboard responses.
-#define HENGE_AGENT_VERSION 2
+// Version 3 has the guest OpenGL utilities in the signed sharing app.
+// A standalone agent installed without that bundle still reports version 2.
+static int agentVersion(void) {
+    static int version;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        version = [[NSBundle mainBundle] pathForResource:@"henge-gl" ofType:nil inDirectory:@"OpenGL"] ? 3 : 2;
+    });
+    return version;
+}
 
 // Lines the set up command can show. NSLog goes to the unified log, which nobody reads first and
 // which only keeps the session; the same lines are appended to helper.log in
@@ -171,7 +180,7 @@ static NSData *request(NSString *method, NSString *path, NSData *body, int *stat
     }
     atomic_store(&lastConnectionError, 0);
     NSString *head = [NSString stringWithFormat:@"%@ %@ HTTP/1.1\r\nHost: " HOST "\r\nX-Henge-Agent: %d\r\nContent-Length: %lu\r\nConnection: close\r\n\r\n", method, path,
-                                                HENGE_AGENT_VERSION, (unsigned long)body.length];
+                                                agentVersion(), (unsigned long)body.length];
     const char *text = head.UTF8String;
     if (send_all(fd, text, strlen(text)) != 0 || (body.length && send_all(fd, body.bytes, body.length) != 0)) {
         close(fd);

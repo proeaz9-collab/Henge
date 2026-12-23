@@ -1357,7 +1357,7 @@ struct SessionView: View {
                         .deskCard()
                     }
                     VStack(spacing: 0) {
-                        SettingsValueRow(title: "Guest Tools", value: helperRunning ? (helperVersion < Sharing.desktopHelperVersion ? "Needs update" : "On") : "Not set up")
+                        SettingsValueRow(title: "Guest Tools", value: helperRunning ? (helperVersion < Sharing.openGLHelperVersion ? "Needs update" : "On") : "Not set up")
                         if !helperRunning {
                             SettingsNote("Open a Terminal window on the Mac. Then come back here and press Paste command. Choose Allow when macOS asks about Guest Tools and local networks. Guest Tools is required for native touch to work on macOS 27 guests.")
                             Button("Paste command") {
@@ -1367,8 +1367,8 @@ struct SessionView: View {
                             .foregroundStyle(Desk.accentLight)
                             .settingsRow()
                             .contentShape(Rectangle())
-                        } else if helperVersion < Sharing.desktopHelperVersion {
-                            SettingsNote("Update Guest Tools to use Plain desktop in Engine settings. Open a Terminal window on the Mac, tap Update Guest Tools here, and the update runs itself. It keeps the shared folder, the clipboard and native touch.")
+                        } else if helperVersion < Sharing.openGLHelperVersion {
+                            SettingsNote("Update Guest Tools for OpenGL utilities and Plain desktop. Open a Terminal window on the Mac, tap Update Guest Tools here, and the update runs itself. It keeps the shared folder, the clipboard and native touch.")
                             Button("Update Guest Tools") {
                                 typeDetailsCommand(Sharing.setUpCommand)
                             }
@@ -1378,6 +1378,8 @@ struct SessionView: View {
                             .contentShape(Rectangle())
                         } else {
                             SettingsNote("Files in Files › Henge › Shared appear on the Mac. The clipboard syncs both ways.")
+                            SettingsDivider()
+                            openGLTools
                         }
                         SettingsDivider()
                         Toggle("Send my copies to the Mac", isOn: $sendCopies)
@@ -1467,6 +1469,19 @@ struct SessionView: View {
     /// Closes it the same way back.
     private func closeDetails() {
         withAnimation(reduceMotion ? nil : DeskMotion.arrive) { showDetails = false }
+    }
+
+    @ViewBuilder private var openGLTools: some View {
+        SettingsNote("Open Terminal on the Mac and select the U.S. keyboard first. Each button types and runs a command. Test results appear in Downloads. The optional Mesa runtime supports OSMesa apps.")
+        Button("Test OpenGL") { typeDetailsCommand(Sharing.openGLCommand) }
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(Desk.accentLight)
+            .settingsRow()
+        Button("Start Blender with OpenGL") { typeDetailsCommand(Sharing.blenderGLCommand) }
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(Desk.accentLight)
+            .settingsRow()
+        SettingsNote("Requires a Blender build with native OpenGL, such as 3.6. Blender 4 and later on macOS removed this backend.")
     }
 
     // The page needs time to leave before typing. The user presses Return in the guest.

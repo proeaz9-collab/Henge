@@ -1,0 +1,41 @@
+Henge OpenGL — macOS Ventura, Apple Silicon
+
+Розпакуй всю папку в macOS. Запусти OpenGL.command. У «Викачаному»
+з'явиться папка Henge-OpenGL з файлом report.txt і результатами рендерингу.
+Запис PASS означає, що цей режим правильно відмалював тестовий кадр.
+Версії OpenGL та GLSL подано окремо для кожного режиму.
+
+Native використовує системний OpenGL від Apple. Mesa та Compat працюють
+на процесорі. Для них потрібен повний архів Henge OpenGL з папкою lib.
+Mesa доступна для програм, що підтримують OSMesa. За бажання запусти
+Install Mesa.command для встановлення бібліотек у свою папку користувача,
+щоб їх могли знайти Guest Tools. Для запуску з ZIP це не потрібно. Системні бібліотеки,
+драйвери та параметри безпеки не змінюються.
+
+Для Blender скопіюй версію 3.6 з підтримкою OpenGL до «Програм».
+За наявності кількох версій назви її Blender 3.6.app. Повністю закрий
+Blender і запусти Blender OpenGL.command. Цей запуск використовує системний
+OpenGL. У Blender 4 і 5 для macOS розробники прибрали цей режим.
+Звіт Blender зберігається в ~/Library/Logs/Henge.
+
+Developer commands from this directory
+  bash henge-graphics opengl auto
+  bash henge-graphics opengl native
+  bash henge-graphics opengl mesa result.bmp example.frag
+  bash henge-graphics opengl compat
+  bash henge-graphics opengl run /path/to/osmesa-client
+  bash henge-graphics blender opengl
+
+The full standalone package contains Mesa's GL headers and OSMesa library.
+For example, compile the included OSMesa client with the macOS command line tools
+  clang -Iinclude example.c lib/libOSMesa.8.dylib -Wl,-rpath,@executable_path/lib -o example
+  ./example
+
+The shader runner accepts a GLSL fragment shader with a vec2 input named uv
+and one vec4 output. Use #version 150 for compatibility with native macOS.
+The viewport is 480 x 320. Output is a standard bottom-up BMP.
+
+Set GALLIUM_DRIVER=softpipe to try Mesa without LLVM JIT. This can reduce
+the available OpenGL version. Set LP_NUM_THREADS to adjust the llvmpipe
+thread count (default 2). Only programs using OSMesa use this software path.
+This is not a replacement for Apple's OpenGL.framework or a Metal driver.

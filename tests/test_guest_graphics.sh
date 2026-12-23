@@ -34,3 +34,36 @@ BACKENDS=vulkan bash "$launcher" blender vulkan
 grep -qx vulkan "$HOME/args"
 [[ $(cat "$HOME/icd") == "$driver/MoltenVK_icd.json" ]]
 bash "$launcher" run bash -c '[[ "$VK_ICD_FILENAMES" == "$VK_DRIVER_FILES" && -f "$VK_DRIVER_FILES" ]]'
+
+# Only use a GPU backend exposed by this specific Blender build.
+status=0
+BACKENDS="metal
+  --debug-gpu
+    OpenGL diagnostics" bash "$launcher" blender opengl || status=$?
+[[ $status == 1 ]]
+BACKENDS="'metal', 'opengl'." bash "$launcher" blender opengl "demo with spaces.blend"
+grep -qx opengl "$HOME/args"
+grep -qx 'demo with spaces.blend' "$HOME/args"
+[[ ! -s "$HOME/icd" || -z "$(cat "$HOME/icd")" ]]
+
+# Use isolated test paths with spaces. No macOS compiler or network is necessary.
+pack="$tmp/Henge OpenGL"
+mkdir -p "$pack/lib"
+cp "$launcher" "$pack/"
+touch "$pack/lib/libOSMesa.8.dylib"
+cat > "$pack/henge-gl" <<'GL'
+#!/bin/bash
+echo "$1" >> "$HOME/order"
+if [[ $1 == native ]]; then exit 1; fi
+[[ -f "$HENGE_OSMESA" && $LP_NUM_THREADS == 2 && $GALLIUM_DRIVER == llvmpipe ]] || exit 2
+[[ $2 == "file name.bmp" ]] || exit 3
+GL
+chmod +x "$pack/henge-gl"
+unset GALLIUM_DRIVER LP_NUM_THREADS HENGE_OSMESA
+bash "$pack/henge-graphics" opengl auto 'file name.bmp'
+[[ $(cat "$HOME/order") == $'native\nmesa' ]]
+bash "$pack/henge-graphics" opengl compat 'file name.bmp'
+bash "$pack/henge-graphics" opengl run bash -c '[[ "$HENGE_OSMESA" == "$1" && -f "$1" && "$GALLIUM_DRIVER" == llvmpipe ]]' _ "$pack/lib/libOSMesa.8.dylib"
+if bash "$pack/henge-graphics" opengl run; then exit 1; fi
+if bash "$pack/henge-graphics" opengl unknown; then exit 1; fi
+if bash "$pack/henge-graphics" opengl native; then exit 1; fi

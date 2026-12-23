@@ -52,7 +52,7 @@ Then a Henge folder in the Mac's home folder is the same folder as Files › Hen
 
 ## Guest graphics
 
-See [Vulkan and Blender in Henge](docs/guest-graphics.md) for the optional MoltenVK launcher, GPU check and Blender diagnostics.
+See [OpenGL, Vulkan and Blender in Henge](docs/guest-graphics.md) for the native OpenGL test, optional Mesa CPU runtime for OSMesa clients, MoltenVK launcher and Blender diagnostics.
 
 ## Known limits
 

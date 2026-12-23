@@ -7,6 +7,10 @@ import importlib.util
 from pathlib import Path
 import re
 import unittest
+import tempfile
+import tarfile
+from types import SimpleNamespace
+from unittest.mock import patch
 import sys
 sys.dont_write_bytecode = True
 
@@ -17,6 +21,26 @@ spec.loader.exec_module(packaging)
 
 
 class PackagingTests(unittest.TestCase):
+    def test_signed_sharing_app_contains_guest_gl(self):
+        # The Mac build performs the actual signing. Check what goes into its bundle.
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            binary = folder / "sample"
+            binary.write_bytes(b"fixture")
+            output = folder / "guest.tar.gz"
+            args = SimpleNamespace(binary=binary, sharing_binary=binary, gl_binary=binary,
+                                   bundle_id="dev.henge.test", output=output)
+            with patch.object(packaging, "sign"):
+                packaging.package(args)
+            with tarfile.open(output) as archive:
+                base = "Henge Sharing Agent.app/Contents/Resources/OpenGL/"
+                for name in ("henge-gl", "OpenGL.command", "Blender OpenGL.command",
+                             "example.frag", "henge-graphics"):
+                    entry = archive.getmember(base + name)
+                    self.assertGreater(entry.size, 0)
+                    if name == "henge-gl":
+                        self.assertTrue(entry.mode & 0o111)
+
     def test_no_provisioning_surface(self):
         # The entitlement machinery is gone: no profile variables, no
         # entitlement constants, nothing to sign with but the default.

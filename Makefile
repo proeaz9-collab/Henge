@@ -61,6 +61,12 @@ $(B)/henge-agent: tools/henge-agent.m
 	env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -fobjc-arc -Wall -Wextra -O3 -framework AppKit -framework Carbon -framework IOKit -framework InputMethodKit -framework CoreGraphics -framework ImageIO -framework IOSurface -framework ServiceManagement $< -o $@
 	codesign -f -s - $@
 
+# Guest desktop OpenGL utility, independent of the iOS GL ES shim.
+$(B)/henge-gl: tools/guest/henge-gl.c
+	@mkdir -p $(B)
+	env -u SDKROOT -u IPHONEOS_DEPLOYMENT_TARGET xcrun --sdk macosx clang -arch arm64 -mmacosx-version-min=12.0 -std=c11 -Wall -Wextra -O2 $< -o $@
+	codesign -f -s - $@
+
 # Guest-side native-touch companion: publishes Henge's emulated USB touchscreen.
 $(B)/henge-touch-agent: tools/henge-touch-agent.swift tools/native-touch/*.swift Makefile
 	@mkdir -p $(B)
@@ -71,8 +77,8 @@ $(B)/henge-touch-agent: tools/henge-touch-agent.swift tools/native-touch/*.swift
 
 # Repackage on each invocation so changed signing settings cannot reuse an old profile.
 .PHONY: native-touch-package-force
-$(B)/henge-touch-agent.tar.gz: $(B)/henge-touch-agent $(B)/henge-agent tools/package_native_touch.py native-touch-package-force
-	python3 tools/package_native_touch.py --binary $< --sharing-binary $(B)/henge-agent --output $@
+$(B)/henge-touch-agent.tar.gz: $(B)/henge-touch-agent $(B)/henge-agent $(B)/henge-gl tools/package_native_touch.py native-touch-package-force
+	python3 tools/package_native_touch.py --binary $< --sharing-binary $(B)/henge-agent --gl-binary $(B)/henge-gl --output $@
 
 $(B)/native_touch.o: host/native_touch.c host/native_touch.h | $(B)
 	$(CC) $(CFLAGS) -c $< -o $@

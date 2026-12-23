@@ -29,14 +29,67 @@ prepare_driver() {
     export VK_ICD_FILENAMES="$VK_DRIVER_FILES"
 }
 
+# Only OSMesa-aware clients use these libraries. Keep them out of the
+# search path for Cocoa, Blender, Metal and Vulkan processes.
+mesa_path() {
+    local dir
+    for dir in "$here/lib" "$HOME/Library/Application Support/Henge/OpenGL/lib"; do
+        if [[ -f "$dir/libOSMesa.8.dylib" ]]; then
+            echo "$dir/libOSMesa.8.dylib"
+            return
+        fi
+    done
+    return 1
+}
+
+opengl() {
+    local backend=${1:-auto} exe="$here/henge-gl" mesa
+    if [[ $# -gt 0 ]]; then shift; fi
+    mesa=${HENGE_OSMESA:-$(mesa_path || :)}
+    if [[ "$backend" == run ]]; then
+        [[ $# -gt 0 ]] || die "Specify an OSMesa executable."
+        [[ -f "$mesa" ]] || die "Install the Henge OpenGL runtime or set HENGE_OSMESA."
+        export HENGE_OSMESA="$mesa" GALLIUM_DRIVER="${GALLIUM_DRIVER:-llvmpipe}"
+        export LP_NUM_THREADS="${LP_NUM_THREADS:-2}"
+        export DYLD_FALLBACK_LIBRARY_PATH="$(dirname "$mesa"):${DYLD_FALLBACK_LIBRARY_PATH:-$HOME/lib:/usr/local/lib:/usr/lib}"
+        exec "$@"
+    fi
+    case "$backend" in
+        auto|native|mesa|compat) ;;
+        *) die "Choose auto, native, mesa, compat or run." ;;
+    esac
+    if [[ ! -x "$exe" ]]; then
+        [[ -f "$here/henge-gl.c" ]] || die "Missing henge-gl. Extract the entire OpenGL archive."
+        tmp=$(mktemp -d)
+        trap 'rm -rf "$tmp"' EXIT
+        exe="$tmp/henge-gl"
+        xcrun clang -std=c11 -O2 "$here/henge-gl.c" -o "$exe"
+    fi
+    if [[ "$backend" == native ]]; then
+        "$exe" native "$@"
+        return
+    fi
+    if [[ "$backend" == auto ]]; then
+        if "$exe" native "$@"; then return; fi
+        echo "Native draw failed. Trying the CPU renderer." >&2
+        backend=mesa
+    fi
+    [[ -f "$mesa" ]] || die "Install the Henge OpenGL runtime or set HENGE_OSMESA."
+    HENGE_OSMESA="$mesa" GALLIUM_DRIVER="${GALLIUM_DRIVER:-llvmpipe}" LP_NUM_THREADS="${LP_NUM_THREADS:-2}" \
+        "$exe" "$backend" "$@"
+}
+
 mode=${1:-help}
 if [[ "$mode" == help ]]; then
-    echo "Usage: bash henge-graphics check | run PROGRAM [args...] | blender [metal|vulkan|cpu] [args...]"
+    echo "Usage: bash henge-graphics check | run PROGRAM [args...] | blender [metal|vulkan|opengl|cpu] [args...]"
+    echo "       bash henge-graphics opengl [auto|native|mesa|compat] [output.bmp [fragment.glsl]]"
+    echo "       bash henge-graphics opengl run PROGRAM [args...]"
     exit 0
 fi
 shift
 [[ $(uname -s) == Darwin && $(uname -m) == arm64 ]] || die "Run in the Apple Silicon macOS guest."
 case "$mode" in
+    opengl) opengl "$@" ;;
     check)
         prepare_driver
         tmp=$(mktemp -d)
@@ -60,6 +113,17 @@ case "$mode" in
         sw_vers
         "$blender" --version
         case "$backend" in
+            opengl)
+                help=$("$blender" --help)
+                # Only the backend option's own help counts. Other sections
+                # mention OpenGL even on builds where the backend is absent.
+                if ! awk '/^[[:space:]]*--gpu-backend([[:space:]]|$)/ { inside=1 }
+                          inside && !/--gpu-backend/ && /^[[:space:]]*-/ { exit }
+                          inside { print }' <<<"$help" | grep -iw opengl >/dev/null; then
+                    die "This Blender build has no OpenGL option. Use a macOS 3.6 build with OpenGL, or select Metal."
+                fi
+                exec "$blender" --factory-startup --debug-gpu --gpu-backend opengl "$@"
+                ;;
             metal|vulkan)
                 if [[ "$backend" == vulkan ]]; then
                     help=$("$blender" --help)
@@ -73,7 +137,7 @@ case "$mode" in
             cpu)
                 exec "$blender" --background --factory-startup --threads 2 "$@" -- --cycles-device CPU
                 ;;
-            *) die "Choose metal, vulkan or cpu." ;;
+            *) die "Choose metal, vulkan, opengl or cpu." ;;
         esac
         ;;
     *) die "Run with help for usage." ;;
