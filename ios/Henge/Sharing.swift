@@ -49,6 +49,7 @@ enum Sharing {
     /// from before that header reports none (0), so Guest Tools is installed but out of
     /// date, and running the set up command again updates it (host/share.c).
     static let touchBarHelperVersion: Int32 = 1
+    static let desktopHelperVersion: Int32 = 2
     /// The Guest Tools helper's interface version, as its X-Henge-Agent header reports it:
     /// 0 until one reports it (an older helper, or none running).
     static var helperVersion: Int32 { henge_share_agent_version() }

@@ -1123,7 +1123,9 @@ static int clipboard_get(Conn *c, Request *r) {
     }
     pthread_mutex_unlock(&clip_mu);
     char headers[128];
-    snprintf(headers, sizeof headers, "X-Henge-Seq: %lu\r\n%s", seq, items ? "Content-Type: " HV_CLIP_ITEMS "\r\n" : "");
+    const char *plain = getenv("HV_PLAIN_DESKTOP");
+    snprintf(headers, sizeof headers, "X-Henge-Seq: %lu\r\nX-Henge-Plain: %d\r\n%s", seq,
+             plain && !strcmp(plain, "1"), items ? "Content-Type: " HV_CLIP_ITEMS "\r\n" : "");
     int rc = body ? respond(c, r, 200, "OK", headers, body, len) : respond(c, r, 204, "No Content", headers, NULL, 0);
     free(body);
     return rc;

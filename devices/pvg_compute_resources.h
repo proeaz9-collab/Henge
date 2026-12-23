@@ -42,3 +42,10 @@ static inline BOOL hv_extended_resources(const char *value) {
     }
 }
 @end
+
+/* One hand-back per distinct texture, in first-use order. */
+static inline BOOL hv_pvg_track_attachment(NSMutableOrderedSet *list, id texture) {
+    NSUInteger before = list.count;
+    [list addObject:texture];
+    return list.count != before;
+}

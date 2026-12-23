@@ -27,6 +27,16 @@
 
 int main(void) {
     @autoreleasepool {
+        NSMutableOrderedSet *tiles = [NSMutableOrderedSet orderedSetWithCapacity:32];
+        for (int frame = 0; frame < 2; frame++) {
+            for (int i = 0; i < 513; i++) {
+                assert(hv_pvg_track_attachment(tiles, @(i)));
+                assert(!hv_pvg_track_attachment(tiles, @(i)));
+            }
+            assert(tiles.count == 513);
+            for (int i = 0; i < 513; i++) assert([tiles[i] intValue] == i);
+            [tiles removeAllObjects];
+        }
         assert(!hv_extended_resources(NULL));
         assert(!hv_extended_resources("0"));
         assert(!hv_extended_resources("10"));

@@ -29,11 +29,9 @@
 
 #define HOST "10.0.2.4"
 
-// The helper's interface version, sent as X-Henge-Agent: 1 on every request. It is the first
-// to report one, and it streams the Mac's Touch Bar when the device asks for it; a helper
-// from before sends no such header, which is how Henge tells an older Guest Tools from the
-// current one (host/share.c).
-#define HENGE_AGENT_VERSION 1
+// Version 1 introduced Touch Bar streaming. Version 2 also handles the
+// optional plain desktop setting sent with clipboard responses.
+#define HENGE_AGENT_VERSION 2
 
 // Lines the set up command can show. NSLog goes to the unified log, which nobody reads first and
 // which only keeps the session; the same lines are appended to helper.log in
@@ -98,6 +96,60 @@ static int send_all(int fd, const void *p, size_t n) {
     return 0;
 }
 
+// Main thread only. Keep the previous file URL per display across restarts.
+// Never replace an image chosen manually while the switch was on.
+static void setPlainDesktop(BOOL plain) {
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSString *png = [helperDirectory stringByAppendingPathComponent:@"Henge-Plain.png"];
+    if (plain && ![files fileExistsAtPath:png]) {
+        NSBitmapImageRep *image = [[NSBitmapImageRep alloc] initWithBitmapDataPlanes:NULL
+            pixelsWide:32 pixelsHigh:32 bitsPerSample:8 samplesPerPixel:3 hasAlpha:NO
+            isPlanar:NO colorSpaceName:NSDeviceRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+        if (!image) return;
+        for (NSInteger y = 0; y < 32; ++y)
+            for (NSInteger x = 0; x < 32; ++x) {
+                unsigned char *pixel = image.bitmapData + y * image.bytesPerRow + 3 * x;
+                pixel[0] = 26; pixel[1] = 32; pixel[2] = 43;
+            }
+        NSData *data = [image representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+        if (![data writeToFile:png atomically:YES]) { hengeLog(@"desktop: cannot create image"); return; }
+    }
+    NSURL *flat = [NSURL fileURLWithPath:png];
+    for (NSScreen *screen in NSScreen.screens) {
+        NSNumber *number = screen.deviceDescription[@"NSScreenNumber"];
+        if (!number) continue;
+        CFUUIDRef uuid = CGDisplayCreateUUIDFromDisplayID(number.unsignedIntValue);
+        if (!uuid) continue;
+        NSString *display = CFBridgingRelease(CFUUIDCreateString(NULL, uuid));
+        CFRelease(uuid);
+        NSString *backup = [helperDirectory stringByAppendingPathComponent:
+            [NSString stringWithFormat:@"Desktop-%@.plist", display]];
+        NSDictionary *state = [NSDictionary dictionaryWithContentsOfFile:backup];
+        if (!plain && !state) continue;
+        NSURL *current = [workspace desktopImageURLForScreen:screen];
+        if (!current.isFileURL) continue;
+        BOOL owned = [current.path.stringByStandardizingPath isEqualToString:png.stringByStandardizingPath];
+        NSURL *target = flat;
+        if (plain) {
+            if (owned || state || ![files isReadableFileAtPath:current.path]) continue;
+            if (![@{@"original":current.path} writeToFile:backup atomically:YES]) continue;
+        } else {
+            if (!owned) { [files removeItemAtPath:backup error:nil]; continue; }
+            NSString *path = state[@"original"];
+            if (![path isKindOfClass:NSString.class] || ![files isReadableFileAtPath:path]) {
+                hengeLog(@"desktop: original image unavailable");
+                continue;
+            }
+            target = [NSURL fileURLWithPath:path];
+        }
+        NSError *error = nil;
+        BOOL applied = [workspace setDesktopImageURL:target forScreen:screen options:@{} error:&error];
+        if (!applied) hengeLog(@"desktop: %@", error.localizedDescription);
+        if (applied != plain) [files removeItemAtPath:backup error:nil];
+    }
+}
+
 // One request on its own connection. A plain socket: the server is ours, and URLSession refuses plain HTTP.
 static NSData *request(NSString *method, NSString *path, NSData *body, int *status, unsigned long *seq) {
     static _Atomic int lastConnectionError;
@@ -137,6 +189,18 @@ static NSData *request(NSString *method, NSString *path, NSData *body, int *stat
     if (end.location == NSNotFound) return nil;
     NSString *headers = [[NSString alloc] initWithData:[all subdataWithRange:NSMakeRange(0, end.location)] encoding:NSUTF8StringEncoding];
     if (sscanf(headers.UTF8String, "HTTP/1.1 %d", status) != 1) return nil;
+    // Piggyback on the existing long poll. Older hosts omit this header.
+    if ((*status == 200 || *status == 204) && [method isEqualToString:@"GET"] &&
+        [path hasPrefix:@"/.henge/clipboard?"]) {
+        static NSInteger previous = -1; // followDevice is the only caller for this path
+        NSArray *lines = [headers componentsSeparatedByString:@"\r\n"];
+        NSInteger setting = [lines containsObject:@"X-Henge-Plain: 1"] ? 1 :
+                            [lines containsObject:@"X-Henge-Plain: 0"] ? 0 : -1;
+        if (setting >= 0 && setting != previous) {
+            previous = setting;
+            dispatch_async(dispatch_get_main_queue(), ^{ setPlainDesktop(setting == 1); });
+        }
+    }
     NSRange found = [headers rangeOfString:@"X-Henge-Seq: "];
     if (found.location != NSNotFound && seq) *seq = strtoul(headers.UTF8String + NSMaxRange(found), NULL, 10);
     NSUInteger start = NSMaxRange(end);
@@ -148,7 +212,7 @@ static NSInteger lastChange;
 // The device's clipboard, as it changes. The server holds each request until there is something new.
 static void followDevice(void) {
     unsigned long seq = 0;
-    for (BOOL first = YES;; first = NO) {
+    for (BOOL first = YES;; first = NO) @autoreleasepool {
         int status = 0;
         unsigned long now = seq;
         NSData *body = request(@"GET", [NSString stringWithFormat:@"/.henge/clipboard?since=%lu", first ? ULONG_MAX >> 1 : seq], nil, &status, &now);

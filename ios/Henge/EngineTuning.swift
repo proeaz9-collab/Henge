@@ -184,6 +184,9 @@ enum EngineTuning {
                    ]),
         ]),
         KnobSection(title: "Surfaces", symbol: "square.on.square", knobs: [
+            Knob(name: "HV_PLAIN_DESKTOP", title: "Plain desktop",
+                 detail: "Use a solid dark background instead of the current wallpaper. Requires updated Guest Tools. Turn off to restore the previous image if available. Applies within 25 seconds of login.",
+                 on: "1", off: "0", defaultOn: false),
             Knob(name: "HV_PVG_SURFACE_POOL", title: "Reuse a window's surface",
                  detail: "Keeps a surface the Mac lets go and hands it back to the next snapshot of the same window at the same size, instead of mapping its pages again; a take waits for the GPU to finish with the buffer first.",
                  on: "1", off: "0", defaultOn: true),

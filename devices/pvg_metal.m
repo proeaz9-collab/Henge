@@ -155,6 +155,7 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
 
 #import "pvg_compute_resources.h"
 #include "pvg_batch.h"
+#include "pvg_tile_hash.h"
 
 @class HvContext;
 
@@ -180,10 +181,10 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     /* Every surface texture that is a private copy of the guest's rows, checked against memory in exec. Weak:
        the tasks' tables own them. */
     NSHashTable<HvObject *> *copied;
-    /* What this exec's render passes draw into, as private copies of the guest's rows, for that hand-back.
-       The tasks' table owns them and the exec does not outlive it. */
-    __unsafe_unretained HvObject *drawn[32];
-    uint32_t drawn_count;
+    double next_row_scan; /* earliest pending check, reset on registration/invalidation */
+    /* All private attachments touched in this submission, including web pages
+       with more than 32 tiles. Keep first-use order for overlapping views. */
+    NSMutableOrderedSet<HvObject *> *drawn;
     uint64_t surfaces_mapped;
     /* What setting a surface up cost (newSurface: the guest's pages mapped into one buffer, and that buffer given
        to Metal). Stage Manager makes a new surface for every window snapshot it draws, on this same worker, so
@@ -1342,6 +1343,7 @@ static unsigned long long archive_cap(void) {
                where what drew there never arrived. */
             o->rows_from = buffer;
             [copied addObject:o];
+            next_row_scan = 0;
             o->guest_backed = YES;                      /* so page:toGuest: moves them and synchronize asks for them */
             o->host_valid = NO;                         /* read the guest's copy before the GPU's first use */
             o->copied_rows = YES;                       /* and give them back as soon as the GPU writes them */
@@ -1448,6 +1450,7 @@ static IOSurfaceRef make_iosurface(HvObject *to, const uint8_t *desc, uint64_t a
 
 /* A sample of every 64th byte, to tell cheaply whether pixels changed. */
 static uint64_t hash_bytes(const uint8_t *from, uint64_t len) {
+    if (len <= HV_FULL_TILE_LIMIT) return hv_pvg_tile_hash(from, len);
     uint64_t hash = 0xcbf29ce484222325ull;
     for (uint64_t i = 0; i + 8 <= len; i += 64) {
         uint64_t v;
@@ -1950,6 +1953,7 @@ static uint32_t *surface_pages(HvPvgLite *lite, uint32_t list, uint64_t n) {
            change (newIOSurface, sync_iosurface). */
         if (plane_bytes(surface, plane) && rows_private_copy(device, o, t, pages, at_plane, surface->plane_row[plane],
                                                              pages.length, copied, guest_writes)) {
+            next_row_scan = 0;
             static int told_plane;
             if (told_plane++ < 8)
                 fprintf(stderr, "hengevm: pvg-metal: surface %llu: format %lu on plane %u, row %llu: rows on the guest's alignment, so a private copy\n",
@@ -2008,6 +2012,7 @@ static uint32_t *surface_pages(HvPvgLite *lite, uint32_t list, uint64_t n) {
             o->copied_rows = YES;
             o->rows_written = guest_writes;
             [copied addObject:o];
+            next_row_scan = 0;
             static int told_surface;
             if (told_surface++ < 8)
                 fprintf(stderr, "hengevm: pvg-metal: surface %llu format %lu row %llu: rows on the guest's alignment, so a private copy\n",
@@ -2190,6 +2195,7 @@ static BOOL has_guest_pages(HvObject *o) {
            bound as an empty private texture, and what the GPU draws from one is uninitialised memory: the rainbow. */
         if (e[5]) o->host_valid = o->copied_rows ? NO : YES;
         if (e[7] && o->copied_rows) o->host_valid = NO; /* memory is current: read it again */
+        if (o->copied_rows) next_row_scan = 0;
     }
 }
 
@@ -2204,10 +2210,15 @@ typedef struct {
 #define U64(off) ({ uint64_t _v; memcpy(&_v, r.p + (off), 8); _v; })
 
 - (id<MTLRenderCommandEncoder>)beginPass:(Rec)r task:(uint32_t)task commandBuffer:(id<MTLCommandBuffer>)cb {
+    if (r.size < 0x48) { [self complain:@"short render pass"]; return nil; }
     MTLRenderPassDescriptor *d = [MTLRenderPassDescriptor renderPassDescriptor];
-#define ATTACH(a, o)                                                 \
+    // Use the very objects attached to this pass for upload, hand-back and
+    // diagnostics, without re-reading the guest object table for every phase.
+    HvObject *attachments[10] = {nil};
+#define ATTACH(a, o, slot)                                                 \
     do {                                                             \
-        a.texture = [self get:U32((o)) task:task];                   \
+        attachments[slot] = [self object:U32((o)) task:task];        \
+        a.texture = attachments[slot] ? attachments[slot]->object : nil; \
         a.resolveTexture = [self get:U32((o) + 4) task:task];        \
         a.level = U16((o) + 8), a.slice = U16((o) + 10);             \
         a.depthPlane = U16((o) + 12), a.resolveLevel = U16((o) + 14); \
@@ -2216,17 +2227,17 @@ typedef struct {
         a.storeAction = (MTLStoreAction)U16((o) + 22);               \
         a.storeActionOptions = U16((o) + 24);                        \
     } while (0)
-    ATTACH(d.depthAttachment, 0);
+    ATTACH(d.depthAttachment, 0, 0);
     double clear_depth;
     memcpy(&clear_depth, r.p + 0x1c, 8);
     d.depthAttachment.clearDepth = clear_depth;
-    ATTACH(d.stencilAttachment, 0x28);
+    ATTACH(d.stencilAttachment, 0x28, 1);
     d.stencilAttachment.clearStencil = U32(0x44);
     for (int i = 0; i < 8; i++) {
         uint32_t o = 0x4c + (uint32_t)i * 0x3c;
         if (o + 0x3c > r.size) break;
         MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
-        ATTACH(c, o);
+        ATTACH(c, o, i + 2);
         double col[4];
         memcpy(col, r.p + o + 0x1c, sizeof col);
         c.clearColor = MTLClearColorMake(col[0], col[1], col[2], col[3]);
@@ -2313,7 +2324,7 @@ typedef struct {
         uint32_t at = i == -2 ? 0 : i == -1 ? 0x28 : 0x4c + (uint32_t)i * 0x3c;
         if (at + 4 > r.size) continue;
         uint32_t ref = U32(at);
-        HvObject *direct = ref ? [self object:ref task:task] : nil; /* the texture itself, not what a view of one copies from */
+        HvObject *direct = attachments[i + 2]; /* the texture itself, not what a view of one copies from */
         HvObject *o = direct;
         while (o && !o->copied_rows) o = o->parent;
         MTLRenderPassAttachmentDescriptor *kept = i == -2 ? (MTLRenderPassAttachmentDescriptor *)d.depthAttachment
@@ -2336,10 +2347,10 @@ typedef struct {
             }
             continue;
         }
-        if (drawn_count >= 32) continue;
-        BOOL seen = NO;
-        for (uint32_t k = 0; k < drawn_count; k++) seen |= drawn[k] == o;
-        if (seen) continue;
+        if (!hv_pvg_track_attachment(drawn, o)) {
+            if (kept.storeAction != MTLStoreActionDontCare || kept.resolveTexture) o->gpu_wrote = YES;
+            continue;
+        }
         /* A pass that loads what the guest left there needs it before it draws: read the rows in first, or
            Metal would start from an undefined texture and the hand-back at the end of the exec would put
            that into guest memory. */
@@ -2356,7 +2367,6 @@ typedef struct {
         /* A pass that stores what it draws is the GPU putting its own bytes into the copy, and only from here on is
            the copy the newer side of this object's memory. */
         if (kept.storeAction != MTLStoreActionDontCare || kept.resolveTexture) o->gpu_wrote = YES;
-        drawn[drawn_count++] = o;
     }
     /* A pass that LOADS an attachment whose private copy was never filled draws from whatever private Metal memory
        that texture was given, which is the rainbow of uninitialised memory. Name it in the log, once each, rather
@@ -2365,7 +2375,7 @@ typedef struct {
         uint32_t at = i == -2 ? 0 : i == -1 ? 0x28 : 0x4c + (uint32_t)i * 0x3c;
         if (at + 4 > r.size) continue;
         uint32_t ref = U32(at);
-        HvObject *o = ref ? [self object:ref task:task] : nil;
+        HvObject *o = attachments[i + 2];
         while (o && !o->copied_rows) o = o->parent;
         if (!o || o->host_valid || o->rows_missing) continue;
         if (o->guest_stale && o->gpu_wrote) continue; /* the GPU's bytes really are the newer side */
@@ -2379,10 +2389,10 @@ typedef struct {
                                                      (unsigned long)[(id<MTLTexture>)o->object pixelFormat],
                                                      (unsigned long long)(o->tex_layout ? *(const uint64_t *)(o->tex_layout + 0x10) : 0)]];
     }
-    if (tracing) {
+    if (tracing && r.size >= 0x50) {
         id<MTLTexture> c0 = d.colorAttachments[0].texture;
         MTLClearColor cc = d.colorAttachments[0].clearColor;
-        HvObject *co = [self object:U32(0x4c) task:task];
+        HvObject *co = attachments[2];
         fprintf(stderr, "trace: pass c0 ref %u %lux%lu fmt %lu load %lu store %lu clear %.2f %.2f %.2f %.2f surface %s heap %d\n", U32(0x4c), (unsigned long)c0.width, (unsigned long)c0.height, (unsigned long)c0.pixelFormat, (unsigned long)d.colorAttachments[0].loadAction, (unsigned long)d.colorAttachments[0].storeAction, cc.red, cc.green, cc.blue, cc.alpha, co && co->surface ? "yes" : "no", c0.heap != nil);
     }
     id<MTLRenderCommandEncoder> e = [cb renderCommandEncoderWithDescriptor:d];
@@ -2390,6 +2400,7 @@ typedef struct {
         NSMutableString *m = [NSMutableString stringWithString:@"no render encoder:"];
         for (int i = 0; i < 8; i++) {
             MTLRenderPassColorAttachmentDescriptor *c = d.colorAttachments[i];
+            if (0x4c + (uint32_t)i * 0x3c + 4 > r.size) break;
             uint32_t ref = U32(0x4c + (uint32_t)i * 0x3c);
             if (ref) [m appendFormat:@" c%d ref %u %s %lux%lu fmt %lu load %lu store %lu usage %lu", i, ref, c.texture ? "ok" : "MISSING", (unsigned long)c.texture.width, (unsigned long)c.texture.height, (unsigned long)c.texture.pixelFormat, (unsigned long)c.loadAction, (unsigned long)c.storeAction, (unsigned long)c.texture.usage];
         }
@@ -3194,29 +3205,40 @@ typedef struct {
        it, at most twenty times a second) and the rows are read again when it differs. Without this the copy
        keeps whatever it caught before the guest drew: the magenta clear behind a close button, the desktop
        picture's square. */
-    double now = now_seconds();
-    for (HvObject *o in copied) {
-        if (!o->guest_backed || !o->rows_from || !o->rows_from.contents) continue;
-        if (o->guest_stale) continue; /* the GPU's copy is newer, and goes back to memory at the end of this exec */
-        /* A texture over a buffer whose guest pages were remapped has a buffer that is no longer that memory: it is
-           made again on its next use (object:), and until then its rows_from is not what the guest sees. */
-        if (o->follows && o->follows->generation != o->follows_generation) continue;
-        id<MTLTexture> tex = o->object;
-        if (!tex || tex.sampleCount > 1 || tex.isFramebufferOnly) continue;
-        /* Twenty checks a second for a picture, two for something as big as a desktop picture: each change costs
-           the whole of it in a blit, and a moving one at 20 Hz would cost more than the frame it is in. */
-        double every = o->length > (8u << 20) ? 0.5 : 0.05;
-        if (o->host_valid && now - o->rows_checked < every) continue;
-        uint64_t step = o->length / 65536;
-        step = step < 64 ? 64 : step > 4096 ? 4096 : step;
-        uint64_t hash = hash_sample((const uint8_t *)o->rows_from.contents, o->length, step);
-        o->rows_checked = now;
-        if (o->host_valid && hash == o->rows_hash) continue;
-        if ([self page:o toGuest:NO task:task blit:&blit commandBuffer:cb]) {
-            o->rows_hash = hash;
-            o->host_valid = YES;
-            o->rows_written = guest_writes;
-            row_uploads++;
+    double now = t_begin;
+    // Most submissions occur before any private copy is due. Skip the
+    // weak-table walk altogether, without delaying a newly mapped texture.
+    if (now >= next_row_scan) {
+        next_row_scan = now + 0.05;
+        for (HvObject *o in copied) {
+            if (!o->guest_backed || !o->rows_from) continue;
+            if (o->guest_stale) { next_row_scan = 0; continue; } /* the GPU's copy is newer, and goes back to memory at the end of this exec */
+            /* A texture over a buffer whose guest pages were remapped has a buffer that is no longer that memory: it is
+               made again on its next use (object:), and until then its rows_from is not what the guest sees. */
+            if (o->follows && o->follows->generation != o->follows_generation) continue;
+            /* Twenty checks a second for a picture, two for something as big as a desktop picture: each change costs
+               the whole of it in a blit, and a moving one at 20 Hz would cost more than the frame it is in. */
+            double every = o->length > (8u << 20) ? 0.5 : 0.05;
+            if (o->host_valid && now < o->rows_checked + every) {
+                next_row_scan = MIN(next_row_scan, o->rows_checked + every);
+                continue;
+            }
+            id<MTLTexture> tex = o->object;
+            if (!tex || tex.sampleCount > 1 || tex.isFramebufferOnly) continue;
+            const uint8_t *contents = o->rows_from.contents;
+            if (!contents) continue;
+            uint64_t step = o->length / 65536;
+            step = step < 64 ? 64 : step > 4096 ? 4096 : step;
+            uint64_t hash = o->length <= HV_FULL_TILE_LIMIT ? hv_pvg_tile_hash(contents, o->length)
+                                                              : hash_sample(contents, o->length, step);
+            o->rows_checked = now;
+            if (o->host_valid && hash == o->rows_hash) continue;
+            if ([self page:o toGuest:NO task:task blit:&blit commandBuffer:cb]) {
+                o->rows_hash = hash;
+                o->host_valid = YES;
+                o->rows_written = guest_writes;
+                row_uploads++;
+            } else next_row_scan = 0;
         }
     }
     double checked_at = nres && page_interval > 0 ? now_seconds() : 0;
@@ -3251,6 +3273,7 @@ typedef struct {
                 if (moved && o->copied_rows) o->rows_written = guest_writes, row_uploads++;
                 if (moved) o->host_valid = YES;
                 else if (o->copied_rows && !o->rows_missing) {
+                    next_row_scan = 0;
                     o->rows_missing = YES;
                     fprintf(stderr, "hengevm: pvg-metal: private copy of format %lu row %llu waits: no guest bytes to read yet\n",
                             (unsigned long)[(id<MTLTexture>)o->object pixelFormat],
@@ -3270,7 +3293,7 @@ typedef struct {
         }
     id e = nil; /* the open encoder */
     uint32_t etype = 0;
-    drawn_count = 0;
+    [drawn removeAllObjects];
     for (uint32_t b = 0; b < nbuf; b++) {
         uint64_t off, blen;
         memcpy(&off, bufs + b * 16, 8);
@@ -3374,8 +3397,7 @@ typedef struct {
        where the pass drew (the close button, a wallpaper's picture). */
     {
         id<MTLBlitCommandEncoder> back = nil;
-        for (uint32_t i = 0; i < drawn_count; i++) { /* what this exec's passes drew into */
-            HvObject *o = drawn[i];
+        for (HvObject *o in drawn) {
             if (!o->guest_backed || !o->host_valid) continue;
             [self page:o toGuest:YES task:task blit:&back commandBuffer:cb];
             o->guest_stale = NO;
@@ -3394,6 +3416,7 @@ typedef struct {
         }
         [back endEncoding];
     }
+    [drawn removeAllObjects];
     double t1 = now_seconds();
     [self commit:cb channel:ch stamp:stamp complete:YES];
     double t2 = now_seconds();
@@ -4137,6 +4160,7 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
         r->planar_uses = [NSMutableDictionary new];
         r->planar_hashes = [NSMutableDictionary new];
         r->complaints = [NSMutableSet new];
+        r->drawn = [NSMutableOrderedSet orderedSetWithCapacity:32];
         r->copied = [NSHashTable weakObjectsHashTable];
         r->shot = getenv("HV_PVG_SHOT");
         cp_start(r);

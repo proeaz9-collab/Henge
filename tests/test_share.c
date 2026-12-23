@@ -69,6 +69,7 @@ int main(void) {
     snprintf(folder, sizeof folder, "%s/Shared", dir);
     mkdir(folder, 0755);
     snprintf(sock_path, sizeof sock_path, "%s/s.sock", dir);
+    unsetenv("HV_PLAIN_DESKTOP");
     check("server starts", hv_share_start(folder, sock_path, NULL, NULL) == 0);
 
     /* Items: building, finding, validating. */
@@ -110,8 +111,16 @@ int main(void) {
     check("items got", s == 200 && blen == n && !memcmp(body, items, n) && strstr(head, HV_CLIP_ITEMS) && strstr(head, "X-Henge-Seq: "));
     free(body);
     s = http("GET", "/.henge/clipboard?since=0", NULL, NULL, 0, head, sizeof head, &body, &blen);
+    check("plain desktop defaults off", strstr(head, "X-Henge-Plain: 0") != NULL);
     check("text got by the first helper", s == 200 && blen == 5 && !memcmp(body, "hello", 5));
     free(body);
+
+    setenv("HV_PLAIN_DESKTOP", "1", 1);
+    s = http("GET", "/.henge/clipboard?since=0", "X-Henge-Agent: 2\r\n", NULL, 0, head, sizeof head, &body, &blen);
+    check("plain desktop on without changing clipboard", s == 200 && strstr(head, "X-Henge-Plain: 1") &&
+          blen == 5 && !memcmp(body, "hello", 5) && hv_share_agent_version() == 2);
+    free(body);
+    unsetenv("HV_PLAIN_DESKTOP");
 
     /* Status and requests. */
     hv_share_set_status("{\"battery\":50}");

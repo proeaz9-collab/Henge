@@ -1667,7 +1667,7 @@ struct SessionView: View {
                         .deskCard()
                     }
                     VStack(spacing: 0) {
-                        SettingsValueRow(title: "Guest Tools", value: helperRunning ? (helperVersion < Sharing.touchBarHelperVersion ? "Needs update" : "On") : "Not set up")
+                        SettingsValueRow(title: "Guest Tools", value: helperRunning ? (helperVersion < Sharing.desktopHelperVersion ? "Needs update" : "On") : "Not set up")
                         if !helperRunning {
                             SettingsNote("Open a Terminal window on the Mac. Then come back here and press Paste command. Choose Allow when macOS asks about Guest Tools and local networks. Guest Tools is required for native touch to work on macOS 27 guests.")
                             Button("Paste command") {
@@ -1677,8 +1677,8 @@ struct SessionView: View {
                             .foregroundStyle(Desk.accentLight)
                             .settingsRow()
                             .contentShape(Rectangle())
-                        } else if helperVersion < Sharing.touchBarHelperVersion {
-                            SettingsNote("Guest Tools is from an older Henge build, so the Mac's Touch Bar cannot be shown. Open a Terminal window on the Mac, tap Update Guest Tools here, and the update runs itself. It keeps the shared folder, the clipboard and native touch.")
+                        } else if helperVersion < Sharing.desktopHelperVersion {
+                            SettingsNote("Update Guest Tools to use Plain desktop in Engine settings. Open a Terminal window on the Mac, tap Update Guest Tools here, and the update runs itself. It keeps the shared folder, the clipboard and native touch.")
                             Button("Update Guest Tools") {
                                 typeDetailsCommand(Sharing.setUpCommand)
                             }
