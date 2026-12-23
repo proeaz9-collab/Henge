@@ -154,6 +154,7 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
 @end
 
 #import "pvg_compute_resources.h"
+#include "pvg_batch.h"
 
 @class HvContext;
 
@@ -195,7 +196,8 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     NSMutableArray *surface_pool; /* HvSurfacePoolEntry, oldest first */
     uint64_t surface_pool_bytes, pool_limit;
     double page_interval;
-    BOOL async_present, sync_batches, indirect_resources;
+    BOOL async_present, sync_batches, indirect_resources, tally_resources;
+    NSMutableData *command_scratch; /* serial worker only, reused after decoding each segment */
     /* Work the GPU has not finished. Stamps are given back in the order they came: the
        GPU's completion handlers run in the order of commit. */
     _Atomic int inflight;
@@ -3111,17 +3113,17 @@ typedef struct {
 /* GPU-written pointers don't require a prior CPU address query. Only the
    compatibility mode declares every eligible resource in the submission.
    Build this list lazily once, even when a submission has many encoders. */
-- (HvComputeResources *)computeResources:(const uint32_t *)refs count:(uint32_t)count task:(uint32_t)task {
+- (HvComputeResources *)computeResources:(HvPvgBatch)batch count:(uint32_t)count task:(uint32_t)task {
     HvComputeResources *list = [HvComputeResources new];
     for (uint32_t i = 0; i < count; ++i) {
-        HvObject *o = [self object:refs[2*i] task:task];
+        HvObject *o = [self object:batch.resources[i * batch.stride] task:task];
         if (!o || !o->object) continue;
         if (o->heap_whole) {
             [list->heaps addObject:o->object];
             continue;
         }
         id<MTLResource> resource = o->object;
-        BOOL writable = (refs[2*i + 1] & 2) != 0;
+        BOOL writable = (batch.resources[i * batch.stride + 1] & 2) != 0;
         if ([resource conformsToProtocol:@protocol(MTLTexture)]) {
             id<MTLTexture> texture = (id<MTLTexture>)resource;
             if (texture.isFramebufferOnly || texture.storageMode == MTLStorageModeMemoryless) continue;
@@ -3164,14 +3166,15 @@ typedef struct {
 }
 
 /* Returns YES if the GPU's completion gives the stamp back. */
-- (BOOL)exec:(const uint32_t *)a length:(uint32_t)len channel:(uint32_t)ch stamp:(uint32_t)stamp {
-    uint32_t task = a[0], nres = a[1], nbuf = a[2];
-    if (12 + nres * 8ull + nbuf * 16ull > len) { /* never quietly: a lost job is a frame that never gets drawn */
-        [self complain:[NSString stringWithFormat:@"exec of %u bytes dropped: task %u, %u resources, %u buffers", len, task, nres, nbuf]];
+- (BOOL)exec:(const uint32_t *)a length:(uint32_t)len opcode:(uint32_t)op channel:(uint32_t)ch stamp:(uint32_t)stamp {
+    HvPvgBatch batch;
+    if (!hv_pvg_batch(&batch, a, len, op)) {
+        [self complain:[NSString stringWithFormat:@"invalid Metal exec %x (%u bytes)", op, len]];
         return NO;
     }
-    const uint32_t *res = a + 3;
-    const uint8_t *bufs = (const uint8_t *)(res + nres * 2);
+    uint32_t task = a[0], nres = a[1], nbuf = a[2], stride = batch.stride;
+    const uint32_t *res = batch.resources;
+    const uint8_t *bufs = batch.buffers;
     tracing = hv_pvg_trace_on() != 0;
     /* A trace is for one moment, not a session: 4000 lines is a few frames, so a Documents/trace-on left behind
        cannot fill the log. */
@@ -3181,9 +3184,9 @@ typedef struct {
     double t_begin = now_seconds();
     id<MTLCommandBuffer> cb = [queue commandBuffer];
     id<MTLBlitCommandEncoder> blit = nil;
-    BOOL sync_after = NO;
+    BOOL sync_after = NO, has_writes = NO;
     HvComputeResources *compute_list = nil;
-    BOOL tally = nres && getenv("HV_PVG_TALLY") != NULL;
+    BOOL tally = tally_resources;
     uint64_t capture = hv_scroll_trace_active(), first_fallback = 0;
     /* A private copy of a surface's rows is a snapshot, and the guest goes on drawing into that surface through
        its own mapping: another texture, another view, WindowServer's own pass. None of them tells this texture,
@@ -3218,7 +3221,8 @@ typedef struct {
     }
     double checked_at = nres && page_interval > 0 ? now_seconds() : 0;
     for (uint32_t i = 0; i < nres; i++) {
-        HvObject *o = [self object:res[i * 2] task:task];
+        if (res[i * stride + 1] & 2) has_writes = YES;
+        HvObject *o = [self object:res[i * stride] task:task];
         if (!o) continue;
         if (o->mapped && page_check_due(page_interval, checked_at, &o->pages_checked)) refresh_pages(self, task, o);
         if (o->surface && o->surface->iosurface && page_check_due(page_interval, checked_at, &o->surface->iosurface_checked)) {
@@ -3227,13 +3231,13 @@ typedef struct {
         }
         if (tally && (o->entry[0] & 0xff) == OBJ_MAPPED_TEXTURE) {
             static uint32_t seen[256];
-            uint32_t f = res[i * 2 + 1] & 0xff, key = res[i * 2] & 0xff;
+            uint32_t f = res[i * stride + 1] & 0xff, key = res[i * stride] & 0xff;
             if (seen[key] != f + 1) {
                 seen[key] = f + 1;
-                fprintf(stderr, "pvgres task %u ref %u mapped flags %x\n", task, res[i * 2], res[i * 2 + 1]);
+                fprintf(stderr, "pvgres task %u ref %u mapped flags %x\n", task, res[i * stride], res[i * stride + 1]);
             }
         }
-        if (res[i * 2 + 1] & 1) o->guest_stale = NO, o->host_valid = NO; /* the guest wrote it */
+        if (res[i * stride + 1] & 1) o->guest_stale = NO, o->host_valid = NO; /* the guest wrote it */
         /* A private copy is read again once anything has put new bytes in the guest's memory (a hand-back from
            another texture over the same buffer, say): what memory holds is what every other view of it sees. */
         if (o->copied_rows && !o->guest_stale && o->rows_written != guest_writes) o->host_valid = NO;
@@ -3254,15 +3258,15 @@ typedef struct {
                 }
             }
         }
-        if (res[i * 2 + 1] & 4) sync_after = YES;
+        if (res[i * stride + 1] & 4) sync_after = YES;
     }
     if (capture) hv_scroll_trace_batch(capture, first_fallback);
     [blit endEncoding];
     /* Bit 1: this exec writes it, so the guest's copy is out of date from here on. Never
        upload that over what the GPU drew: mostly zeros, which show as black boxes. */
-    for (uint32_t i = 0; i < nres; i++)
-        if (res[i * 2 + 1] & 2) { /* and what it is made from: a texture in a heap is the heap's bytes */
-            for (HvObject *o = [self object:res[i * 2] task:task]; o; o = o->parent) o->guest_stale = YES;
+    for (uint32_t i = 0; has_writes && i < nres; i++)
+        if (res[i * stride + 1] & 2) { /* and what it is made from: a texture in a heap is the heap's bytes */
+            for (HvObject *o = [self object:res[i * stride] task:task]; o; o = o->parent) o->guest_stale = YES;
         }
     id e = nil; /* the open encoder */
     uint32_t etype = 0;
@@ -3272,20 +3276,28 @@ typedef struct {
         memcpy(&off, bufs + b * 16, 8);
         memcpy(&blen, bufs + b * 16 + 8, 8);
         if (blen > (64u << 20) || blen < 8) continue;
-        NSMutableData *copy = [NSMutableData dataWithLength:(NSUInteger)blen];
+        // A segment is decoded synchronously. No record pointer escapes to
+        // a Metal completion. Read all blen bytes before inspecting any of it.
+        __attribute__((objc_precise_lifetime)) NSMutableData *copy = command_scratch;
+        if (blen > copy.length) {
+            uint32_t capacity = hv_pvg_scratch_size((uint32_t)blen);
+            copy = [[NSMutableData alloc] initWithLength:capacity ? capacity : (NSUInteger)blen];
+            if (!copy) { [self complain:@"command allocation failed"]; continue; }
+            if (capacity) command_scratch = copy;
+        }
         if (hv_pvg_lite_task_read(lite, task, off, copy.mutableBytes, (uint32_t)blen)) { [self complain:@"command buffer unreadable"]; continue; }
         const uint8_t *p = copy.bytes, *end = p + blen;
         uint32_t seglen, info;
         memcpy(&seglen, p, 4), memcpy(&info, p + 4, 4);
         p += 8;
         if ((info & 0xff) == 5) { /* protection options, then the real header */
+            if (end - p < 16) continue;
             p += 8;
-            if (p + 8 > end) continue;
             memcpy(&seglen, p, 4), memcpy(&info, p + 4, 4);
             p += 8;
         }
         uint32_t type = info & 0xff, cont = (info >> 8) & 0xff, more = (info >> 16) & 0xff;
-        if (p + seglen < end) end = p + seglen;
+        if (seglen < (uint64_t)(end - p)) end = p + seglen;
         if (!cont && e) { [e endEncoding]; e = nil; }
         if (type > 2) {
             const uint8_t *q = p;
@@ -3310,7 +3322,7 @@ typedef struct {
                 e = [cb computeCommandEncoder];
                 pipeline_set = NO;
                 if (indirect_resources && nres) {
-                    if (!compute_list) compute_list = [self computeResources:res count:nres task:task];
+                    if (!compute_list) compute_list = [self computeResources:batch count:nres task:task];
                     [compute_list bind:e];
                 }
             }
@@ -3346,8 +3358,8 @@ typedef struct {
     if (sync_after) { /* the guest wants these back as soon as this is done */
         id<MTLBlitCommandEncoder> back = nil;
         for (uint32_t i = 0; i < nres; i++) {
-            if (!(res[i * 2 + 1] & 4)) continue;
-            HvObject *o = [self object:res[i * 2] task:task];
+            if (!(res[i * stride + 1] & 4)) continue;
+            HvObject *o = [self object:res[i * stride] task:task];
             if (!o || !o->guest_backed) continue;
             [self page:o toGuest:YES task:task blit:&back commandBuffer:cb];
             o->guest_stale = NO;
@@ -3370,9 +3382,9 @@ typedef struct {
             o->rows_written = ++guest_writes;
             row_handbacks++;
         }
-        for (uint32_t i = 0; i < nres; i++) { /* and anything else it wrote, a storage texture say */
-            if (!(res[i * 2 + 1] & 2)) continue;
-            HvObject *o = [self object:res[i * 2] task:task];
+        for (uint32_t i = 0; has_writes && i < nres; i++) { /* and anything else it wrote, a storage texture say */
+            if (!(res[i * stride + 1] & 2)) continue;
+            HvObject *o = [self object:res[i * stride] task:task];
             while (o && !o->copied_rows) o = o->parent; /* a view of one writes through it */
             if (!o || !o->guest_backed || !o->guest_stale) continue;
             [self page:o toGuest:YES task:task blit:&back commandBuffer:cb];
@@ -4109,6 +4121,7 @@ HvPvgMetal *hv_pvg_metal_create(HvPvgLite *lite) {
         r->screen_lock = OS_UNFAIR_LOCK_INIT;
         r->surface_lock = OS_UNFAIR_LOCK_INIT;
         // Snapshot tuning per VM so restarting a Mac picks up Settings changes.
+        r->tally_resources = getenv("HV_PVG_TALLY") != NULL;
         r->pool_limit = pool_budget();
         r->async_present = present_async_on();
         const char *ms = getenv("HV_PVG_PAGE_CHECK_MS");
@@ -4177,6 +4190,7 @@ void hv_pvg_metal_destroy(HvPvgMetal *m) {
             [r saveArchive];
             r->lite = NULL;
             r->tasks = nil;
+            r->command_scratch = nil;
             r->surfaces = nil;
             [r->surface_pool removeAllObjects]; /* the GPU is done: a kept mapping is only memory now */
             r->surface_pool_bytes = 0;
@@ -4212,22 +4226,8 @@ void hv_pvg_metal_submit(HvPvgMetal *m, HvPvgLite *lite, uint32_t ch, uint32_t *
             uint32_t n = len > 12 + skip ? len - 12 - skip : 0;
             BOOL gpu_completes = NO;
             @try {
-                if ((op == 0x43 || op == 0x45) && n >= 12) {
-                    gpu_completes = [r exec:args length:n channel:ch stamp:cmd[2]];
-                } else if (op == 0x37 && n >= 12) {
-                    /* macOS 13's driver: the same work with 24-byte resource entries ({ref, flags} and four more words)
-                       before the 16-byte buffers. Put it in 0x43's shape: {task, resources, buffers, {ref, flags}..., buffers...}. */
-                    uint32_t nres = args[1], nbuf = args[2];
-                    if (12 + nres * 24ull + nbuf * 16ull <= n && nres < 65536 && nbuf < 65536) {
-                        uint32_t len43 = 12 + nres * 8 + nbuf * 16, *a43 = malloc(len43);
-                        if (a43) {
-                            a43[0] = args[0], a43[1] = nres, a43[2] = nbuf;
-                            for (uint32_t i = 0; i < nres; i++) a43[3 + i * 2] = args[3 + i * 6], a43[4 + i * 2] = args[4 + i * 6];
-                            memcpy(a43 + 3 + nres * 2, args + 3 + nres * 6, nbuf * 16ull);
-                            gpu_completes = [r exec:a43 length:len43 channel:ch stamp:cmd[2]];
-                            free(a43);
-                        }
-                    } else [r complain:[NSString stringWithFormat:@"command 0x37 of %u bytes: %u resources, %u buffers do not fit", n, nres, nbuf]];
+                if ((op == 0x43 || op == 0x45 || op == 0x37) && n >= 12) {
+                    gpu_completes = [r exec:args length:n opcode:op channel:ch stamp:cmd[2]];
                 } else if ((op == 0x25 || op == 0x28) && n >= 8) { /* {task, ref} or {task, tag, size, ref} */
                     uint32_t ref = op == 0x25 ? args[1] : (n >= 16 ? args[3] : 0);
                     [r->tasks[@(args[0])] removeObjectForKey:@(ref)];
