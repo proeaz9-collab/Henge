@@ -22,7 +22,7 @@ on:
   workflow_dispatch:
     inputs:
       runner:
-        description: Hosted macOS image (xcode-27, or macos-latest if xcode-27 queues)
+        description: Hosted macOS image (xcode-27, macos-latest, macos-15 or macos-15-intel)
         required: false
         default: xcode-27
         type: string
@@ -37,6 +37,16 @@ jobs:
     timeout-minutes: 120
 
     steps:
+      # The macOS 15 images default to Xcode 16.4. Use the installed 26.3
+      # toolchain for the iOS 26 SDK and the guest helpers built with xcrun.
+      - name: Select Xcode 26.3 on macOS 15
+        if: inputs.runner == 'macos-15-intel' || inputs.runner == 'macos-15'
+        run: |
+          set -euo pipefail
+          dev=/Applications/Xcode_26.3.app/Contents/Developer
+          test -x "$dev/usr/bin/xcodebuild"
+          echo "DEVELOPER_DIR=$dev" >> "$GITHUB_ENV"
+
       # Say which Xcode and SDK this image actually carries, so a build on the fallback image
       # is judged with its tools in mind.
       - name: Say the tools
