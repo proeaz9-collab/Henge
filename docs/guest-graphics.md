@@ -95,6 +95,13 @@ prefer an app named `Blender 3.6.app` and check the backend list first.
 [Blender 4.0 removed OpenGL on macOS](https://developer.blender.org/docs/release_notes/4.0/).
 Installing Mesa cannot add the missing backend to a Metal-only Blender build.
 
+If the accelerated context fails, quit Blender and try **Blender Software OpenGL.command**.
+[Blender 3.6's Cocoa backend](https://github.com/blender/blender/blob/v3.6.23/intern/ghost/intern/GHOST_ContextCGL.mm)
+checks for `BLENDER_SOFTWAREGL` and requests Apple's generic float renderer for
+this launch. This can be slower and still depends on macOS providing a compatible
+context and presenting the window. Neither Blender launcher needs the Mesa package.
+Logs are written under `~/Library/Logs/Henge`.
+
 The CPU command limits render threads to two and requests Cycles CPU rendering.
 It has no viewport. The Vulkan command checks the backend list in Blender's
 help first. Many macOS builds support only Metal. A listed backend may still

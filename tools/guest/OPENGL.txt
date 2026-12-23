@@ -16,6 +16,10 @@ Install Mesa.command для встановлення бібліотек у св�
 За наявності кількох версій назви її Blender 3.6.app. Повністю закрий
 Blender і запусти Blender OpenGL.command. Цей запуск використовує системний
 OpenGL. У Blender 4 і 5 для macOS розробники прибрали цей режим.
+Якщо Blender 3.6 не відкривається у звичайному режимі, закрий його й запусти
+Blender Software OpenGL.command. Він запитує програмний рендерер Apple
+для одного запуску. Потрібна його підтримка в гостьовій macOS. Можливі
+затримки під час роботи на процесорі. Для обох запусків Mesa не потрібна.
 Звіт Blender зберігається в ~/Library/Logs/Henge.
 
 Developer commands from this directory

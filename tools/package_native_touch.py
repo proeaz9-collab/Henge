@@ -85,7 +85,7 @@ def package(args):
                 shutil.copy2(args.gl_binary, gl / 'henge-gl')
                 (gl / 'henge-gl').chmod(0o755)
                 for name in ('henge-graphics', 'OpenGL.command', 'Blender OpenGL.command',
-                             'example.frag', 'vulkan-check.c'):
+                             'Blender Software OpenGL.command', 'example.frag', 'vulkan-check.c'):
                     shutil.copy2(Path(__file__).parent / 'guest' / name, gl / name)
             sign(sharing_app)
 

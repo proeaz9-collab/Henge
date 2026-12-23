@@ -14,11 +14,12 @@ case "$1" in
   --version) echo Blender ;;
   --help) echo "--gpu-backend metal ${BACKENDS:-}" ;;
   *) printf '%s\n' "$@" > "$HOME/args"
+     echo "${BLENDER_SOFTWAREGL-unset}" > "$HOME/software"
      echo "${VK_DRIVER_FILES:-}" > "$HOME/icd" ;;
 esac
 MOCK
 chmod +x "$tmp/uname" "$tmp/sw_vers" "$tmp/curl" "$BLENDER_BIN"
-unset VK_DRIVER_FILES BACKENDS
+unset VK_DRIVER_FILES BACKENDS BLENDER_SOFTWAREGL
 bash "$launcher" blender metal
 grep -qx metal "$HOME/args"
 bash "$launcher" blender cpu "my file.blend"
@@ -45,6 +46,18 @@ BACKENDS="'metal', 'opengl'." bash "$launcher" blender opengl "demo with spaces.
 grep -qx opengl "$HOME/args"
 grep -qx 'demo with spaces.blend' "$HOME/args"
 [[ ! -s "$HOME/icd" || -z "$(cat "$HOME/icd")" ]]
+
+# Blender 3.6 on macOS uses getenv, so even a value of 0 forces software GL.
+guest=$(dirname "$launcher")
+export BACKENDS="'metal', 'opengl'."
+bash "$guest/Blender Software OpenGL.command" "my scene.blend"
+grep -qx 1 "$HOME/software"
+grep -qx opengl "$HOME/args"
+grep -qx 'my scene.blend' "$HOME/args"
+bash "$guest/Blender OpenGL.command"
+grep -qx unset "$HOME/software"
+if BACKENDS=metal bash "$guest/Blender Software OpenGL.command"; then exit 1; fi
+grep -qx unset "$HOME/software"
 
 # Use isolated test paths with spaces. No macOS compiler or network is necessary.
 pack="$tmp/Henge OpenGL"

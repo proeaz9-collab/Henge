@@ -35,10 +35,10 @@ class PackagingTests(unittest.TestCase):
             with tarfile.open(output) as archive:
                 base = "Henge Sharing Agent.app/Contents/Resources/OpenGL/"
                 for name in ("henge-gl", "OpenGL.command", "Blender OpenGL.command",
-                             "example.frag", "henge-graphics"):
+                             "Blender Software OpenGL.command", "example.frag", "henge-graphics"):
                     entry = archive.getmember(base + name)
                     self.assertGreater(entry.size, 0)
-                    if name == "henge-gl":
+                    if name == "henge-gl" or name.endswith(".command"):
                         self.assertTrue(entry.mode & 0o111)
 
     def test_no_provisioning_surface(self):

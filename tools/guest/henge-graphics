@@ -122,6 +122,9 @@ case "$mode" in
                           inside { print }' <<<"$help" | grep -iw opengl >/dev/null; then
                     die "This Blender build has no OpenGL option. Use a macOS 3.6 build with OpenGL, or select Metal."
                 fi
+                if [[ -n "${BLENDER_SOFTWAREGL+x}" ]]; then
+                    echo "Requesting Apple's software OpenGL renderer (BLENDER_SOFTWAREGL)."
+                fi
                 exec "$blender" --factory-startup --debug-gpu --gpu-backend opengl "$@"
                 ;;
             metal|vulkan)

@@ -89,7 +89,8 @@ def package(executable, cache, output):
                 if item.isfile() and item.name.startswith("mesa-25.0.5/licenses/"):
                     content.extract(item, root / "licenses", filter="data")
         shutil.copyfile(executable, root / "henge-gl")
-        for name in ("OpenGL.command", "Blender OpenGL.command", "Install Mesa.command", "henge-graphics", "henge-gl.c",
+        for name in ("OpenGL.command", "Blender OpenGL.command", "Blender Software OpenGL.command",
+                     "Install Mesa.command", "henge-graphics", "henge-gl.c",
                      "example.frag", "example.c", "OPENGL.txt", pins.name, "vulkan-check.c"):
             shutil.copyfile(GUEST / name, root / name)
         shutil.copyfile(GUEST.parents[1] / "LICENSE", root / "LICENSE")
