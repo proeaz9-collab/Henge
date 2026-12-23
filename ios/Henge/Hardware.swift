@@ -53,6 +53,13 @@ enum Device {
     /// 16:9 at the performance size: the same fewer pixels, in the widescreen shape.
     static var performanceWidescreen: (width: Int, height: Int) { (1600, 900) }
 
+    /// Use the same aspect ratio as the full desktop, aligned to eight rows.
+    static var fastScreen: (width: Int, height: Int) {
+        let fit = fittingScreen
+        return (1280, Int((Double(fit.height) * 2 / 3 / 8).rounded()) * 8)
+    }
+    static var fastWidescreen: (width: Int, height: Int) { (1280, 720) }
+
     /// The panel itself, on its side: every physical pixel, and its real size in mm so that macOS
     /// sees a Retina density and draws at 2x (looks like half the pixels, sharp as the device's own UI).
     /// Every iPad with an M chip is 264 ppi; a phone's panel is denser, so macOS reads the same

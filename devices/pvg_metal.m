@@ -166,6 +166,7 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     id<MTLCommandQueue> queue;
     dispatch_queue_t worker;
     NSMutableDictionary<NSNumber *, NSMutableDictionary<NSNumber *, HvObject *> *> *tasks;
+    HvPvgRecentTable recent; /* non-owning, accessed only by worker */
     NSMutableDictionary<NSNumber *, id<MTLTexture>> *mapped_textures;
     NSMutableDictionary<NSNumber *, HvObject *> *surfaces;
     /* Multi-plane surfaces' host IOSurfaces by the guest memory they stand for: each process maps a surface
@@ -230,21 +231,10 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     uint64_t layer_generation;
     __weak CAMetalLayer *prepared_layer; /* presenter only: each target needs its own setup */
     id<MTLRenderPipelineState> screen_pipe, linear_pipe, cursor_pipe;
-    /* The typing loupe's crop of the screen, drawn by the GPU straight from the scanout
-       into snapshot_tex (hv_pvg_metal_snapshot_region): region_pipe is published under
-       screen_lock when the screen's pipelines are built, and snapshot_tex is the w x h
-       picture kept for the next crop of the same size. */
+    /* Optional region snapshots render into this texture on demand. */
     id<MTLRenderPipelineState> region_pipe;
     id<MTLTexture> snapshot_tex;
     uint32_t snapshot_w, snapshot_h;
-    /* The frame the display last presented, copied on the presenter's command buffer right
-       after its draw: what the typing loupe crops. The guest's scanout_tex is its live
-       drawing surface (triple-buffered: its GPU may be rewriting the pages this frame was
-       drawn from), so a crop onto it mixed two frames; the copy is one whole presented frame,
-       and survives both the guest's next draw and a swap whose surface is still building. */
-    id<MTLTexture> presented_tex;
-    uint32_t presented_w, presented_h;
-    BOOL presented_half;
     id<MTLFunction> stand_in; /* computeStandIn */
     /* Compiled pipelines kept across sessions (pipelineState:descriptor:). iOS clears its own shader cache between
        launches, so without this every boot compiles each of macOS's pipelines again, about half a second apiece. */
@@ -1448,29 +1438,10 @@ static IOSurfaceRef make_iosurface(HvObject *to, const uint8_t *desc, uint64_t a
     return made;
 }
 
-/* A sample of every 64th byte, to tell cheaply whether pixels changed. */
+/* Browser tiles need full coverage. Larger buffers retain the existing sample budget. */
 static uint64_t hash_bytes(const uint8_t *from, uint64_t len) {
     if (len <= HV_FULL_TILE_LIMIT) return hv_pvg_tile_hash(from, len);
-    uint64_t hash = 0xcbf29ce484222325ull;
-    for (uint64_t i = 0; i + 8 <= len; i += 64) {
-        uint64_t v;
-        memcpy(&v, from + i, 8);
-        hash = (hash ^ v) * 0x100000001b3ull;
-    }
-    return hash;
-}
-
-/* The same, over a range of any size: at most ~65536 samples, so even a 60 MB surface costs a fraction of a
-   millisecond. Coarser than every 64th byte for a big one, which is what a redrawn picture changes. */
-static uint64_t hash_sample(const uint8_t *from, uint64_t len, uint64_t step) {
-    uint64_t hash = 0xcbf29ce484222325ull;
-    if (step < 8) step = 8;
-    for (uint64_t i = 0; i + 8 <= len; i += step) {
-        uint64_t v;
-        memcpy(&v, from + i, 8);
-        hash = (hash ^ v) * 0x100000001b3ull;
-    }
-    return hash;
+    return hv_pvg_sample_hash(from, len, 64);
 }
 
 static uint64_t guest_hash(HvObject *s) { return hash_bytes(s->mapped + s->first, s->alloc); }
@@ -2027,14 +1998,24 @@ static uint32_t *surface_pages(HvPvgLite *lite, uint32_t list, uint64_t n) {
     if (!plane) mapped_textures[@(h.mapping)] = o->object;
 }
 
+- (void)storeObject:(HvObject *)obj ref:(uint32_t)ref task:(uint32_t)task {
+    NSMutableDictionary *objs = tasks[@(task)];
+    if (!objs) tasks[@(task)] = objs = [NSMutableDictionary new];
+    hv_pvg_recent_remove(&recent, task, ref);
+    objs[@(ref)] = obj;
+    hv_pvg_recent_set(&recent, task, ref, (__bridge void *)obj);
+}
+
 - (HvObject *)object:(uint32_t)ref task:(uint32_t)task {
     if (!ref) return nil;
     uint64_t list = hv_pvg_lite_task_objects(lite, task);
     uint32_t e[3];
     if (!list || hv_pvg_lite_task_read(lite, task, list + (uint64_t)ref * 12, e, 12)) return nil;
-    NSMutableDictionary *objs = tasks[@(task)];
-    if (!objs) tasks[@(task)] = objs = [NSMutableDictionary new];
-    HvObject *o = objs[@(ref)];
+    HvObject *o = (__bridge HvObject *)hv_pvg_recent_get(&recent, task, ref);
+    if (!o) {
+        o = tasks[@(task)][@(ref)];
+        if (o) hv_pvg_recent_set(&recent, task, ref, (__bridge void *)o);
+    }
     if (o && !memcmp(o->entry, e, 12)) {
         /* macOS 14's driver names a surface before it writes the surface's description: try again a while.
            And it reuses surface ids: a texture over a surface that has since been replaced is made again. */
@@ -2047,7 +2028,7 @@ static uint32_t *surface_pages(HvPvgLite *lite, uint32_t list, uint64_t n) {
             HvObject *again = [HvObject new];
             memcpy(again->entry, e, 12);
             again->retries = tries;
-            objs[@(ref)] = again;
+            [self storeObject:again ref:ref task:task];
             uint64_t at = (uint64_t)e[2] << 32 | e[1];
             [self makeMappedTexture:again at:at task:task];
             static int told;
@@ -2060,7 +2041,7 @@ static uint32_t *surface_pages(HvPvgLite *lite, uint32_t list, uint64_t n) {
     }
     o = [HvObject new];
     memcpy(o->entry, e, 12);
-    objs[@(ref)] = o;
+    [self storeObject:o ref:ref task:task];
     uint32_t type = e[0] & 0xff, size = e[0] >> 8;
     uint64_t at = (uint64_t)e[2] << 32 | e[1];
     switch (type) {
@@ -3230,7 +3211,7 @@ typedef struct {
             uint64_t step = o->length / 65536;
             step = step < 64 ? 64 : step > 4096 ? 4096 : step;
             uint64_t hash = o->length <= HV_FULL_TILE_LIMIT ? hv_pvg_tile_hash(contents, o->length)
-                                                              : hash_sample(contents, o->length, step);
+                                                              : hv_pvg_sample_hash(contents, o->length, step);
             o->rows_checked = now;
             if (o->host_valid && hash == o->rows_hash) continue;
             if ([self page:o toGuest:NO task:task blit:&blit commandBuffer:cb]) {
@@ -3639,7 +3620,7 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
         cursor_sampler = [device newSamplerStateWithDescriptor:sd];
         if (!screen_pipe || !linear_pipe || !cursor_pipe || !region || !screen_sampler || !cursor_sampler) { [self complain:[NSString stringWithFormat:@"screen pipelines: %@", err.localizedDescription]]; return NO; }
         os_unfair_lock_lock(&screen_lock);
-        region_pipe = region; /* the loupe's crop reads it from the app's own thread */
+        region_pipe = region; /* read by snapshot_region under screen_lock */
         os_unfair_lock_unlock(&screen_lock);
     }
     // Pipelines are shared, but a newly connected monitor has a fresh layer.
@@ -3966,23 +3947,6 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
             [e drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
         }
         [e endEncoding];
-        /* The copy target for the loupe, made once per scanout size (before the draw, so the
-           blit below only encodes). A private texture: the crop samples it, nobody reads it. */
-        id<MTLTexture> presented_tex_slot = nil;
-        if (tex.width && tex.height) {
-            os_unfair_lock_lock(&screen_lock);
-            if (!presented_tex || presented_w != tex.width || presented_h != tex.height) {
-                MTLTextureDescriptor *pt = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:tex.pixelFormat
-                                                                                          width:tex.width height:tex.height mipmapped:NO];
-                pt.storageMode = MTLStorageModePrivate;
-                pt.usage = MTLTextureUsageShaderRead;
-                presented_tex = [device newTextureWithDescriptor:pt];
-                presented_w = presented_tex ? tex.width : 0;
-                presented_h = presented_tex ? tex.height : 0;
-            }
-            if (presented_tex) presented_tex_slot = presented_tex, presented_half = half;
-            os_unfair_lock_unlock(&screen_lock);
-        }
         if (cp.on) cp_capture_post(self, drawable.texture, W, H, cb);
 #if !TARGET_OS_IPHONE
         if (getenv("HV_PVG_GPU_TEST")) { /* the same pixels for a screenshot: this is the path a phone runs */
@@ -4019,16 +3983,6 @@ static NSString *const screen_shaders = @"#include <metal_stdlib>\n"
             }
 #endif
             [cb presentDrawable:drawable];
-            /* The presented frame for the loupe: a blit of what this pass just drew, on the
-               same command buffer, so the copy lands only after the draw completes. The
-               guest's scanout is its live surface (triple-buffered: its GPU may already be
-               rewriting the pages this frame came from), so a crop onto it mixed two frames;
-               this copy is one whole presented frame. */
-            if (presented_tex_slot) {
-                id<MTLBlitCommandEncoder> lb = [cb blitCommandEncoder];
-                [lb copyFromTexture:tex toTexture:presented_tex_slot];
-                [lb endEncoding];
-            }
             [cb commit];
             gpu_frames++;
         } else {
@@ -4213,6 +4167,7 @@ void hv_pvg_metal_destroy(HvPvgMetal *m) {
         dispatch_sync(r->worker, ^{
             [r saveArchive];
             r->lite = NULL;
+            memset(&r->recent, 0, sizeof r->recent);
             r->tasks = nil;
             r->command_scratch = nil;
             r->surfaces = nil;
@@ -4226,8 +4181,6 @@ void hv_pvg_metal_destroy(HvPvgMetal *m) {
             r->region_pipe = nil;
             r->snapshot_tex = nil;
             r->snapshot_w = r->snapshot_h = 0;
-            r->presented_tex = nil;
-            r->presented_w = r->presented_h = 0;
             r->last_cb = nil;
             r->readback = r->test_readback = nil;
             free(r->frame); r->frame = NULL;
@@ -4254,6 +4207,7 @@ void hv_pvg_metal_submit(HvPvgMetal *m, HvPvgLite *lite, uint32_t ch, uint32_t *
                     gpu_completes = [r exec:args length:n opcode:op channel:ch stamp:cmd[2]];
                 } else if ((op == 0x25 || op == 0x28) && n >= 8) { /* {task, ref} or {task, tag, size, ref} */
                     uint32_t ref = op == 0x25 ? args[1] : (n >= 16 ? args[3] : 0);
+                    hv_pvg_recent_remove(&r->recent, args[0], ref);
                     [r->tasks[@(args[0])] removeObjectForKey:@(ref)];
                 } else if (op == 0x35 || op == 0x3e) {
                     [r synchronize:args length:n];
@@ -4267,6 +4221,7 @@ void hv_pvg_metal_submit(HvPvgMetal *m, HvPvgLite *lite, uint32_t ch, uint32_t *
                        flag in bit 0 (Apple's host: -[PGFIFO CmdDeleteTask] passes p[0] to deleteTaskID: as it is). Shifted here,
                        an ended process kept its objects and the next one given its id got its functions wherever an object-list
                        entry read the same: a vertex function in a fragment slot, and the GPU driver died (issue 102). */
+                    hv_pvg_recent_drop_task(&r->recent, args[0]);
                     [r->tasks removeObjectForKey:@(args[0])];
                 } else {
                     hv_pvg_lite_command(lite, cmd, len);
@@ -4435,23 +4390,8 @@ int hv_pvg_metal_snapshot(HvPvgMetal *m, uint8_t *bgra, uint32_t w, uint32_t h) 
     return 0;
 }
 
-/* A crop of what the display shows: the screen rectangle rx, ry, rw, rh (each a share of
-   the screen, 0..1) drawn into a w x h BGRA picture with no padding. The typing loupe's
-   own snapshot: it reads only the piece of the screen the loupe shows, at the size the
-   loupe draws it, so text is sharp instead of being cropped out of a thumbnail of the
-   whole screen.
-
-   The crop reads the frame the *display* has shown, not the guest surface the guest's GPU
-   is drawing into: the guest triple-buffers its surfaces (it may reuse a mapping's pages for
-   a later frame before this host has built that mapping's view, and with HV_PVG_PRESENT_ASYNC
-   the swap applies a frame late), so reading the current screen_tex mid-frame saw two
-   frames' pixels mixed. `presented_tex` is the frame the presenter last drew: a copy made
-   on its command buffer right after the draw, size `presented_w` x `presented_h`, format
-   `presented_half`. When the guest has not presented yet (or the copy could not be made),
-   the crop falls back to `screen_tex`.
-
-   -1 where there is no screen, or the screen is not prepared to be drawn yet: the loupe then
-   keeps the picture it has. */
+/* Crop the current scanout on demand. The guest can draw while this diagnostic
+   snapshot runs. No retained full-screen copy or per-present blit is needed. */
 int hv_pvg_metal_snapshot_region(HvPvgMetal *m, uint8_t *bgra, uint32_t w, uint32_t h,
                                  double rx, double ry, double rw, double rh, int with_cursor) {
     if (!m || !bgra || !w || !h) return -1;
@@ -4469,13 +4409,6 @@ int hv_pvg_metal_snapshot_region(HvPvgMetal *m, uint8_t *bgra, uint32_t w, uint3
     int hx = r->cursor_hot_x, hy = r->cursor_hot_y;
     id<MTLRenderPipelineState> pipe = r->region_pipe;
     id<MTLSamplerState> sampler = r->screen_sampler;
-    /* The presented frame, when the presenter has copied one: it is the whole frame the
-       display shows, never a half-drawn one. */
-    id<MTLTexture> presented = r->presented_tex;
-    if (presented && r->presented_w && r->presented_h) {
-        tex = presented, half = r->presented_half;
-        W = r->presented_w, H = r->presented_h;
-    }
     id<MTLTexture> dst = nil;
     if (tex && pipe && sampler) {
         if (r->snapshot_w != w || r->snapshot_h != h || !r->snapshot_tex) {
@@ -4511,9 +4444,6 @@ int hv_pvg_metal_snapshot_region(HvPvgMetal *m, uint8_t *bgra, uint32_t w, uint3
     [dst getBytes:bgra bytesPerRow:(NSUInteger)w * 4 fromRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0];
     const uint8_t *page = hv_pvg_lite_display_page(r->lite);
     uint32_t where = page ? __atomic_load_n((const uint32_t *)(page + 0xe00), __ATOMIC_ACQUIRE) : 0xffffffff;
-    /* The keyboard's loupe asks for the screen alone (with_cursor 0): its piece of text
-       reads better without the pointer parked in it, and the app has nowhere to say
-       "hide it" to the guest. */
     if (with_cursor && ctex && cw0 && ch0 && where != 0xffffffff && (shown || (page && page[0xe04]))) {
         uint8_t *cbuf = malloc((size_t)cw0 * ch0 * 4);
         if (cbuf) {

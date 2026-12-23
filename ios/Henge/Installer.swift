@@ -461,6 +461,11 @@ final class Installer: NSObject, ObservableObject {
                 phase = .preparing
                 var mac = try prepare(name: name, ramMB: ramMB, rom: rom, diskGiB: diskGiB,
                                       identity: SoftwareIdentity.make())
+                // New Ventura guests on M1 iPads start at the lighter resolution.
+                // Existing machines, imported disks and manual screen choices are untouched.
+                if Device.isPad && Device.chipName == "Apple M1" && release.name.hasPrefix("macOS Ventura ") {
+                    (mac.screenWidth, mac.screenHeight) = Device.fastScreen
+                }
                 mac.osName = release.name
                 made = mac
                 phase = .installing

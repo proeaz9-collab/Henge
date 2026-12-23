@@ -229,6 +229,7 @@ struct MacSettingsView: View {
                     Text("Default").tag("default")
                     Text("Retina").tag("retina")
                     Text("Performance").tag("performance")
+                    Text("Fast").tag("fast")
                 }
                 .pickerStyle(.segmented)
                 Toggle(isOn: displayIdentityOn) {
@@ -410,7 +411,7 @@ struct MacSettingsView: View {
     /// and when the change takes effect. Hoisted for the same reason as identitySummary: as one
     /// expression with a ternary inside its interpolation it outran Swift 6's type checker at MacSettingsView.swift:131.
     private var screenSummary: String {
-        return "\(mac.screen.width) × \(mac.screen.height). Retina is sharper and slower. Performance draws about 30% fewer pixels. Applies the next time this Mac starts."
+        return "\(mac.screen.width) × \(mac.screen.height). Compared with Default, Performance draws about 30% fewer pixels and Fast about 56% fewer. Retina has the sharpest text. Changes apply on the next start."
     }
 
     /// The identity picker's tag for the device Henge runs on, where the "Report this iPad" toggle
@@ -451,11 +452,9 @@ struct MacSettingsView: View {
         "A model reports that Mac instead of this \(Device.name). Set before the first start."
     }
 
-    /// Which shape segment the Mac's screen is on: the value side of aspectChoice. The three
-    /// performance sizes have a width of their own (1600), so the size tells shape and resolution
-    /// apart without another stored field.
     private var selectedAspect: String {
         if mac.retinaWide == true { return "wide" }
+        if mac.screen == Device.fastWidescreen { return "wide" }
         if mac.screen.width == 1920, mac.screen.height == 1080 { return "wide" }
         if mac.screen.width == Device.performanceWidescreen.width,
            mac.screen.height == Device.performanceWidescreen.height { return "wide" }
@@ -466,6 +465,7 @@ struct MacSettingsView: View {
     private var selectedResolution: String {
         if mac.retinaWide == true { return "retina" }
         if mac.isRetina { return "retina" }
+        if mac.screen == Device.fastScreen || mac.screen == Device.fastWidescreen { return "fast" }
         if mac.screen.width == Device.performanceScreen.width,
            mac.screen.height == Device.performanceScreen.height { return "performance" }
         if mac.screen.width == Device.performanceWidescreen.width,
@@ -488,6 +488,8 @@ struct MacSettingsView: View {
         mac.retinaWide = aspect == "wide" && resolution == "retina"
         mac.retina = aspect == "device" && resolution == "retina"
         switch (aspect, resolution) {
+        case ("wide", "fast"): (mac.screenWidth, mac.screenHeight) = Device.fastWidescreen
+        case ("device", "fast"): (mac.screenWidth, mac.screenHeight) = Device.fastScreen
         case ("wide", "default"): (mac.screenWidth, mac.screenHeight) = (1920, 1080)
         case ("wide", "performance"): (mac.screenWidth, mac.screenHeight) = Device.performanceWidescreen
         case ("device", "performance"): (mac.screenWidth, mac.screenHeight) = Device.performanceScreen

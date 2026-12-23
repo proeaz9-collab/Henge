@@ -29,3 +29,34 @@ static inline uint32_t hv_pvg_scratch_size(uint32_t bytes) {
     while (size < bytes) size <<= 1;
     return size;
 }
+
+/* A bounded front cache for the Metal worker's task dictionaries. As in
+   iDream's indexed object lookup, common bindings can skip boxed key lookups.
+   The dictionaries own the objects. On the serial worker, replace or remove
+   the borrowed slot before releasing the dictionary reference. A collision
+   only evicts the slot. The full guest descriptor still needs validating. */
+enum { HV_PVG_RECENT_COUNT = 1024 };
+typedef struct {
+    uint32_t task, ref;
+    void *object;
+} HvPvgRecent;
+typedef struct { HvPvgRecent slots[HV_PVG_RECENT_COUNT]; } HvPvgRecentTable;
+
+static inline HvPvgRecent *hv_pvg_slot(HvPvgRecentTable *table, uint32_t task, uint32_t ref) {
+    return &table->slots[(ref ^ (ref >> 10) ^ (task * 2654435761u)) & (HV_PVG_RECENT_COUNT - 1)];
+}
+static inline void *hv_pvg_recent_get(HvPvgRecentTable *table, uint32_t task, uint32_t ref) {
+    HvPvgRecent *s = hv_pvg_slot(table, task, ref);
+    return s->ref == ref && s->task == task ? s->object : 0;
+}
+static inline void hv_pvg_recent_set(HvPvgRecentTable *table, uint32_t task, uint32_t ref, void *object) {
+    *hv_pvg_slot(table, task, ref) = (HvPvgRecent){task, ref, object};
+}
+static inline void hv_pvg_recent_remove(HvPvgRecentTable *table, uint32_t task, uint32_t ref) {
+    HvPvgRecent *s = hv_pvg_slot(table, task, ref);
+    if (s->ref == ref && s->task == task) s->object = 0;
+}
+static inline void hv_pvg_recent_drop_task(HvPvgRecentTable *table, uint32_t task) {
+    for (unsigned i = 0; i < HV_PVG_RECENT_COUNT; ++i)
+        if (table->slots[i].task == task) table->slots[i].object = 0;
+}

@@ -27,7 +27,32 @@ static void check(uint32_t op, uint32_t width) {
     }
 }
 
+static void check_recent(void) {
+    HvPvgRecentTable table = {0};
+    int a, b, c;
+    assert(!hv_pvg_recent_get(&table, 0, 0));
+    hv_pvg_recent_set(&table, 1, 9, &a);
+    hv_pvg_recent_set(&table, 2, 9, &b);
+    assert(hv_pvg_recent_get(&table, 1, 9) == &a);
+    assert(hv_pvg_recent_get(&table, 2, 9) == &b);
+    hv_pvg_recent_set(&table, 1, 9, &c);
+    assert(hv_pvg_recent_get(&table, 1, 9) == &c);
+    hv_pvg_recent_drop_task(&table, 1);
+    assert(!hv_pvg_recent_get(&table, 1, 9));
+    assert(hv_pvg_recent_get(&table, 2, 9) == &b);
+    const uint32_t alias = 2 + HV_PVG_RECENT_COUNT;
+    hv_pvg_recent_set(&table, alias, 9, &c);
+    assert(!hv_pvg_recent_get(&table, 2, 9));
+    hv_pvg_recent_remove(&table, 2, 9);
+    assert(hv_pvg_recent_get(&table, alias, 9) == &c);
+    hv_pvg_recent_remove(&table, alias, 9);
+    assert(!hv_pvg_recent_get(&table, alias, 9));
+    hv_pvg_recent_set(&table, UINT32_MAX, UINT32_MAX, &a);
+    assert(hv_pvg_recent_get(&table, UINT32_MAX, UINT32_MAX) == &a);
+}
+
 int main(void) {
+    check_recent();
     check(0x37, 6);
     check(0x43, 2);
     check(0x45, 2);

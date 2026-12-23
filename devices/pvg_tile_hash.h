@@ -33,3 +33,33 @@ static inline uint64_t hv_pvg_tile_hash(const uint8_t *from, uint64_t len) {
     for (int k = 0; k < 8; k++) hash ^= (h[k] ^ (uint64_t)k) * 0xff51afd7ed558ccdull;
     return hash ^ (hash >> 31);
 }
+
+/* Large desktop and video surfaces use one 8-byte sample per stride. Keep
+   exactly those offsets, with independent accumulators to overlap multiplies.
+   These comparisons are local to a live texture, never a disk format. */
+static inline uint64_t hv_pvg_sample_hash(const uint8_t *p, uint64_t len, uint64_t step) {
+    if (step < 8) step = 8;
+    uint64_t count = len < 8 ? 0 : 1 + (len - 8) / step;
+    const uint64_t prime = 0x100000001b3ull;
+    uint64_t h[4] = {0xcbf29ce484222325ull ^ len, 0x9e3779b97f4a7c15ull,
+                     0xc2b2ae3d27d4eb4full, 0x165667b19e3779f9ull};
+    uint64_t i = 0;
+    for (; i + 4 <= count; i += 4) {
+        for (unsigned j = 0; j < 4; j++) {
+            uint64_t word;
+            memcpy(&word, p + (i + j) * step, sizeof word);
+            h[j] = (h[j] ^ word) * prime;
+        }
+    }
+    for (; i < count; ++i) {
+        uint64_t word;
+        memcpy(&word, p + i * step, sizeof word);
+        h[0] = (h[0] ^ word) * prime;
+    }
+    uint64_t mixed = h[0];
+    for (unsigned j = 1; j < 4; j++) {
+        mixed = (mixed << 17) | (mixed >> 47);
+        mixed = (mixed ^ h[j]) * 0xff51afd7ed558ccdull;
+    }
+    return mixed;
+}
