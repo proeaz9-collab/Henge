@@ -3,11 +3,6 @@ import UniformTypeIdentifiers
 
 /// Download macOS (or use a copy already on this device) and install it on a new Mac.
 struct InstallView: View {
-    /// Whether this tab is the one on: its title blurs in and out as tabs change.
-    var active: Bool = true
-    /// Bumped when the Install pill is pressed while this tab is on: the page scrolls up to
-    /// its title, as pressing a tab does in iOS.
-    var popToken: Int = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var installer = Installer.shared
     @ObservedObject private var jit = JITCoordinator.shared
@@ -39,103 +34,80 @@ struct InstallView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        // The title lives in the page, drawn with the page: it scrolls,
-                        // pins and scales along with the rest of it and the view.
-                        DeskSubtitle(installer.busy ? "Installing" : "Create a new Mac", key: "install",
-                                     travel: Desk.titleCollapse,
-                                     threshold: Desk.titleCollapse * Desk.titlePinFraction,
-                                     reportKey: "install")
-                        // Each card settles into its place as the one before gives
-                        // way: pressing Install fades the choosing card out and settles
-                        // the install screen — with its steps — into place, a fade with a
-                        // small scale, instead of the page cutting over in one frame.
-                        // The steps card is part of the screen, so it settles with it.
-                        // An ease, not the shared spring: the spring's bounce carries
-                        // the scale past the card's own size, and the page clips the
-                        // overshoot — the same cut the slide gave, for a moment.
-                        Group {
-                            switch installer.phase {
-                            case .idle:
-                                chooser
-                                    .transition(reduceMotion ? .opacity : .deskRise)
-                            case .checking:
-                                ProgressView("Preparing to install macOS…")
-                                    .padding(20)
-                                    .transition(reduceMotion ? .opacity : .deskRise)
-                            case .downloading, .preparing, .installing:
-                                progress
-                                    .transition(reduceMotion ? .opacity : .deskRise)
-                            case .done(let text):
-                                finished(text)
-                                    .transition(reduceMotion ? .opacity : .deskRise)
-                            case .failed(let text):
-                                failed(text)
-                                    .transition(reduceMotion ? .opacity : .deskRise)
-                            }
-                        }
-                        .animation(reduceMotion ? nil : DeskMotion.glide, value: installer.phase)
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, Desk.pageTop) // the same title height as Home and Settings
-                    .padding(.bottom, 24)
-                    .deskColumn()
-                    // The page's own top, padding and all: scrolled to it, the title is back
-                    // under the pill at the height every page starts at.
-                    .id(Self.top)
-                }
-                .coordinateSpace(name: "page scroll")
-                .deskPage()
-                // The same empty bar the home page keeps above its title: this is what puts
-                // every page's title at the same height below the tab pill.
-                .deskBarless()
-                .onChange(of: popToken) { _ in
-                    // The pill of the page already on: up to the page's title.
-                    withAnimation(reduceMotion ? nil : DeskMotion.panel) {
-                        proxy.scrollTo(Self.top, anchor: .top)
-                    }
-                }
-                .onAppear { loadImported() }
-                // Apple's newest version, listed without anyone asking for it: the catalog
-                // names only the newest it publishes, and a failure leaves the list as it is.
-                .task { latestRelease = await MacOSRelease.newest() }
-                .task {
-                    while !Task.isCancelled { // the region may be claimed after a hand-off to StikDebug
-                        jitReady = JITBootstrap.ready
-                        try? await Task.sleep(nanoseconds: 1_000_000_000)
-                    }
-                }
-                .fileImporter(isPresented: $importingIPSW, allowedContentTypes: [UTType(filenameExtension: "ipsw") ?? .data]) { result in
-                    guard case let .success(url) = result else { return }
-                    // The copy is made and checked off the main actor: an image is 12-25 GB, and a
-                    // Files provider may still have to fetch it. A file that fails the check is
-                    // never offered for install, rather than failing the restore minutes later.
-                    Task {
-                        do {
-                            let imported = try await MacOSRelease.imported(url: url)
-                            importedRelease = imported
-                            importedName = imported.name
-                            release = imported
-                            refresh += 1
-                        } catch {
-                            importError = error.localizedDescription
-                            HengeLog.log("install", "import failed: \(error.localizedDescription)")
+            ScrollView {
+                VStack(spacing: 0) {
+                    // Each card settles into its place as the one before gives
+                    // way: pressing Install fades the choosing card out and settles
+                    // the install screen — with its steps — into place, a fade with a
+                    // small scale, instead of the page cutting over in one frame.
+                    // The steps card is part of the screen, so it settles with it.
+                    // An ease, not the shared spring: the spring's bounce carries
+                    // the scale past the card's own size, and the page clips the
+                    // overshoot — the same cut the slide gave, for a moment.
+                    Group {
+                        switch installer.phase {
+                        case .idle:
+                            chooser
+                                .transition(reduceMotion ? .opacity : .deskRise)
+                        case .checking:
+                            ProgressView("Preparing to install macOS…")
+                                .padding(20)
+                                .transition(reduceMotion ? .opacity : .deskRise)
+                        case .downloading, .preparing, .installing:
+                            progress
+                                .transition(reduceMotion ? .opacity : .deskRise)
+                        case .done(let text):
+                            finished(text)
+                                .transition(reduceMotion ? .opacity : .deskRise)
+                        case .failed(let text):
+                            failed(text)
+                                .transition(reduceMotion ? .opacity : .deskRise)
                         }
                     }
+                    .animation(reduceMotion ? nil : DeskMotion.glide, value: installer.phase)
                 }
-                .alert("That file could not be used", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
-                    Button("OK", role: .cancel) {}
-                } message: {
-                    Text(importError ?? "")
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+                .deskColumn()
+            }
+            .deskPage()
+            .navigationTitle(installer.busy ? "Installing" : "Install macOS")
+            .onAppear { loadImported() }
+            // Apple's newest version, listed without anyone asking for it: the catalog
+            // names only the newest it publishes, and a failure leaves the list as it is.
+            .task { latestRelease = await MacOSRelease.newest() }
+            .task {
+                while !Task.isCancelled { // the region may be claimed after a hand-off to StikDebug
+                    jitReady = JITBootstrap.ready
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
                 }
+            }
+            .fileImporter(isPresented: $importingIPSW, allowedContentTypes: [UTType(filenameExtension: "ipsw") ?? .data]) { result in
+                guard case let .success(url) = result else { return }
+                // The copy is made and checked off the main actor: an image is 12-25 GB, and a
+                // Files provider may still have to fetch it. A file that fails the check is
+                // never offered for install, rather than failing the restore minutes later.
+                Task {
+                    do {
+                        let imported = try await MacOSRelease.imported(url: url)
+                        importedRelease = imported
+                        importedName = imported.name
+                        release = imported
+                        refresh += 1
+                    } catch {
+                        importError = error.localizedDescription
+                        HengeLog.log("install", "import failed: \(error.localizedDescription)")
+                    }
+                }
+            }
+            .alert("That file could not be used", isPresented: Binding(get: { importError != nil }, set: { if !$0 { importError = nil } })) {
+                Button("OK", role: .cancel) {}
+            } message: {
+                Text(importError ?? "")
             }
         }
     }
-
-    /// The page's own top, for the scroll the Install pill asks for.
-    private static let top = "install top"
 
     private func loadImported() {
         guard !importedName.isEmpty else { return }

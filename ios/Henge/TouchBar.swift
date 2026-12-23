@@ -23,10 +23,7 @@ import UIKit
     }
 
     @Published private(set) var strip: Strip?
-    /// The guest's Touch Bar is being shown, or is known to be on its way: the helper's ask has
-    /// been answered and its first strip frame is back. The typing loupe only leaves the strip
-    /// its place then — before that there is no Touch Bar to stand above, so the loupe sits
-    /// right over the keyboard and rises when the bar comes in.
+    /// The helper has answered and returned its first strip frame.
     @Published private(set) var ready = false
     /// What Guest Tools can do for the Touch Bar, as the helper's version says: not running
     /// (`missing`), running an older helper that never asks for the bar (`outdated`: the set
@@ -47,8 +44,7 @@ import UIKit
     private var last: Data?
     /// Whether the waiting strip has had its say this boot (once only): it is set when its
     /// five seconds are over and it has closed, never as it appears — the shelf is drawn
-    /// again while the notice is up (the keyboard's own inset as it rises, the loupe's
-    /// picture), and a flag set at the strip's first appearance took the waiting strip
+    /// again as the keyboard rises, and setting the flag at first appearance took the strip
     /// away before the first frame showed it. Deliberately not published: setting it must
     /// not redraw the shelf that reads it as it appears.
     private(set) var noticeShown = false
@@ -222,8 +218,7 @@ struct TouchBarWaitingStrip: View {
                 closed = true
             } completion: {
                 // Marked only when the notice is over, not as it appears: while it is up
-                // the shelf is drawn again (the keyboard's inset rising, the loupe's
-                // picture), and a notice marked at its first appearance went on the next
+                // the keyboard inset changes. Marking a notice at first appearance hid it on the next
                 // redraw, before anyone read it.
                 onShown()
             }

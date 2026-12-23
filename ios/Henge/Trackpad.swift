@@ -24,10 +24,6 @@ struct Trackpad: UIViewRepresentable {
     /// taken over this rect, not over the view: over the view, a tap lands offset by the
     /// letterbox border (and scaled wrong in zoom).
     var imageRect: CGRect? = nil
-    /// Whether a finger on the screen reaches the Mac: the keyboard is up (the typing
-    /// loupe is what the screen is for then), and until it goes the pad takes no
-    /// touches — a thumb resting on the screen must not move the Mac's pointer under
-    /// the loupe. See Surface.acceptsTouches.
     var acceptsTouches: Bool = true
 
     func makeUIView(context: Context) -> Surface { Surface() }

@@ -16,15 +16,7 @@ struct SettingsView: View {
     /// Not private: the pushed pages (Engine settings) name their own destinations.
     enum Page: Hashable { case keyboard, engine }
 
-    /// Whether this tab is the one on: its title blurs in and out as tabs change.
-    var active: Bool = true
-    /// Bumped when the Settings pill is pressed while this tab is on: the stack pops to its top.
-    var popToken: Int = 0
-    /// Kept current with whether this stack sits on a pushed page: the root's scroll edge
-    /// stands down while it is, so the pushed page's back button is never under it.
-    @Binding var pushed: Bool
     @State private var path = NavigationPath()
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject private var jit = JITCoordinator.shared
     @AppStorage(JITCoordinator.autoEnableKey) private var jitAtLaunch = false
     @AppStorage(HardwareMouse.speedKey) private var mouseSpeed = 1.0
@@ -95,63 +87,36 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 0) {
-                        // The title is the page's first row and is drawn here like every
-                        // other view of the page: it scrolls, pins and scales with it.
-                        DeskSubtitle("Settings", key: "settings", travel: Desk.titleCollapse,
-                                     threshold: Desk.titleCollapse * Desk.titlePinFraction,
-                                     reportKey: "settings")
-                        jitSection
-                        memorySection
-                        keyboardCard
-                        pointerSection
-                        if Device.isPad { mouseSection }
-                        if !Device.isPad { trackpadSection }
-                        performanceSection
-                        resumeSection
-                        appearanceSection
-                        logCard
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.top, Desk.pageTop)
-                    .padding(.bottom, 24)
-                    .deskColumn()
-                    // The page's own top, padding and all: scrolled to it, the title is back
-                    // under the pill at the height every page starts at.
-                    .id(Self.top)
+            ScrollView {
+                VStack(spacing: 0) {
+                    jitSection
+                    memorySection
+                    keyboardCard
+                    pointerSection
+                    if Device.isPad { mouseSection }
+                    if !Device.isPad { trackpadSection }
+                    performanceSection
+                    resumeSection
+                    appearanceSection
+                    logCard
                 }
-                .coordinateSpace(name: "page scroll")
-                .deskPage()
-                .deskBarless()
-                .navigationDestination(for: Page.self) { page in
-                    Group {
-                        switch page {
-                        case .keyboard: KeyboardSettingsView()
-                        case .engine: EngineSettingsView()
-                        }
-                    }
-                    // The tab is no longer sitting on a pushed page as the pop
-                    // starts, so its title comes back with it instead of appearing
-                    // only once the transition has settled.
-                    .background { PageLeaving { if pushed { pushed = false } } }
-                }
-                .onChange(of: popToken) { _ in
-                    // The pill of the page already on: back to the top of the stack, and up to
-                    // the page's title, as pressing a tab does in iOS.
-                    path = NavigationPath()
-                    withAnimation(reduceMotion ? nil : DeskMotion.panel) {
-                        proxy.scrollTo(Self.top, anchor: .top)
+                .padding(.horizontal, 16)
+                .padding(.top, 8)
+                .padding(.bottom, 24)
+                .deskColumn()
+            }
+            .deskPage()
+            .navigationTitle("Settings")
+            .navigationDestination(for: Page.self) { page in
+                Group {
+                    switch page {
+                    case .keyboard: KeyboardSettingsView()
+                    case .engine: EngineSettingsView()
                     }
                 }
-                .onChange(of: path.count) { pushed = $0 > 0 }
             }
         }
     }
-
-    /// The page's own top, for the scroll the Settings pill asks for.
-    private static let top = "settings top"
 
     // MARK: The cards
 
@@ -408,15 +373,10 @@ private struct KeyboardSettingsView: View {
     @AppStorage(HardwareShortcutMapper.Shortcut.spotlight.defaultsKey) private var spotlight = false
     @AppStorage(KeyboardLayout.key) private var layoutRaw = KeyboardLayout.automatic.rawValue
     @AppStorage(TouchBarRelay.settingKey) private var touchBar = TouchBarRelay.defaultOn
-    /// Whether the page's own title has pinned, read from its folded report: the page's
-    /// top edge and pinned title are an overlay beside the scroll view, which no
-    /// preference reaches, so the page passes the pin down itself.
-    @State private var titlePinned = false
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
-                DeskSubtitle("Keyboard", key: "keyboard", reportKey: "keyboard-settings")
                 // The gap every other page keeps between its title and its first card:
                 // the heading's own 18 above and 12 below, standing in this zero-spacing
                 // stack — the same as every section heading in the app. Without it the
@@ -458,18 +418,11 @@ private struct KeyboardSettingsView: View {
                 .deskCard()
             }
             .padding(.horizontal, 16)
-            .padding(.top, Desk.contentTop(pushed: true))
+            .padding(.top, 8)
             .padding(.bottom, 24)
             .deskColumn()
         }
-        .coordinateSpace(name: "page scroll")
         .deskPage()
-        // The page's own top edge and pinned title, above the scrolling content: the
-        // root's scroll edge stands down over a pushed page, so this page draws its own.
-        .overlay(alignment: .top) { DeskPageEdge(title: "Keyboard", pinned: titlePinned) }
-        .deskClearBar()
-        .onPreferenceChange(DeskPageTitleKey.self) { info in
-            titlePinned = (info["keyboard-settings"]?.offset ?? 0) >= Desk.titleCollapse * Desk.titlePinFraction
-        }
+        .navigationTitle("Keyboard")
     }
 }

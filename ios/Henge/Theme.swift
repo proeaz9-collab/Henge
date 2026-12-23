@@ -11,13 +11,13 @@ enum Desk {
     /// text). The card and raised tones are neutral greys at the lightnesses they always had —
     /// the sections and cards read grey, whatever the accent does; the text tones below keep
     /// their slight blue cast, because they are type, not surfaces.
-    static let page = tone(light: (243, 243, 243), dark: (16, 16, 16))
+    static let page = tone(light: (242, 243, 247), dark: (11, 12, 16))
     /// The app's page while the zoom flies: a lighter grey (24) than at rest (16), only for
     /// the zoom's run — a start's flight or a close's — so the outside reads more against
     /// the black bezel round the Mac's picture, and the page is its own shade again after.
     static let zoomPage = tone(light: (243, 243, 243), dark: (24, 24, 24))
-    static let card = tone(light: (255, 255, 255), dark: (27, 27, 27))
-    static let raised = tone(light: (231, 231, 231), dark: (42, 42, 42))
+    static let card = tone(light: (255, 255, 255), dark: (22, 24, 31))
+    static let raised = tone(light: (228, 230, 236), dark: (35, 38, 47))
     static let text = tone(light: (17, 19, 24), dark: (242, 243, 247))
     static let dim = tone(light: (92, 97, 112), dark: (144, 149, 164))
     static let faint = tone(light: (138, 143, 157), dark: (106, 111, 126))
@@ -227,38 +227,8 @@ extension Desk {
     /// glow and the accent both answer this.
     static var glow: Color { DeskGlow.shared.color }
 
-    /// The accent: the glow's hue at the depth the blue had (the one colour on the page a
-    /// Mac's screen sits beside). A grey or dark screen names no hue: the theme goes
-    /// monochrome instead, in a neutral as deep as the accent was, so white on it still
-    /// reads. The app's root observes `DeskGlow.shared`, so a newly measured screen
-    /// recolours every page at once.
-    static var accent: Color {
-        let parts = DeskGlow.parts(in: DeskGlow.shared.color)
-        if parts.saturation < 0.12 {
-            return Color(hue: 0, saturation: 0, brightness: min(max(parts.brightness, 0.4), 0.72))
-        }
-        return Color(hue: parts.hue, saturation: 0.82, brightness: 1.0)
-    }
-    /// The accent for tints and text: light on the dark page, deep on the light one, in the
-    /// glow's hue — a plain grey when the glow names no hue. The light value used to keep
-    /// almost the dark one's brightness, so accent text, the chosen tab's label and the
-    /// buttons' labels sat pale on the pale page and could not be read.
-    static var accentLight: Color {
-        let parts = DeskGlow.parts(in: DeskGlow.shared.color)
-        if parts.saturation < 0.12 {
-            return Color(UIColor { style in
-                style.userInterfaceStyle == .dark
-                    ? UIColor(hue: 0, saturation: 0, brightness: 0.92, alpha: 1)
-                    : UIColor(hue: 0, saturation: 0, brightness: 0.45, alpha: 1)
-            })
-        }
-        return Color(UIColor { style in
-            style.userInterfaceStyle == .dark
-                ? UIColor(hue: parts.hue, saturation: 0.64, brightness: 1.0, alpha: 1)
-                : UIColor(hue: parts.hue, saturation: 0.9, brightness: 0.52, alpha: 1)
-        })
-    }
-    /// The accent washed, as the cards' tints take it.
+    static var accent: Color { Color(red: 46 / 255, green: 107 / 255, blue: 1) }
+    static var accentLight: Color { tone(light: (31, 91, 235), dark: (91, 141, 255)) }
     static var accentSoft: Color { accent.opacity(0.18) }
 
     /// An accent derived from a glow, as `accent`/`accentLight` derive theirs from the
@@ -636,10 +606,6 @@ enum DeskMotion {
     /// A page leaving on a tab switch, and the session veil's short fade: an ease-out
     /// so the leaving page is never slow to start.
     static var dismiss: Animation { .easeOut(duration: 0.2) }
-    /// The typing loupe leaving as the keyboard minimizes: an ease-out over 0.15 s — quicker
-    /// than the keyboard's own hide — so the loupe is gone as the keyboard goes down, never
-    /// sitting at the screen's bottom for the last of the panel spring.
-    static var loupeOut: Animation { .easeOut(duration: 0.15) }
     /// One Mac handing the hero to another: the incoming Mac's picture flies from its row
     /// up into the hero slot while the outgoing one sinks back into the row it now owns.
     /// An ease, not a spring: the two pictures cross, and neither may overshoot the slot
@@ -1622,20 +1588,6 @@ enum MacPreview {
         return image(from: pixels, width: width, height: height)
     }
 
-    /// A close-up of one part of the Mac's screen: `region` is each coordinate 0...1 of
-    /// the screen (x, y, width, height), drawn into a width x height picture. The typing
-    /// loupe reads only the piece it shows, at the size it draws it, so what is typed is
-    /// sharp instead of being cropped out of a thumbnail of the whole screen — and asks
-    /// for the screen alone, the guest's pointer left out of the piece.
-    static func capture(region: CGRect, width: Int, height: Int, withCursor: Bool = true) -> CGImage? {
-        guard width > 0, height > 0 else { return nil }
-        var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        guard henge_vm_snapshot_region(&pixels, Int32(width), Int32(height),
-                                       Double(region.minX), Double(region.minY),
-                                       Double(region.width), Double(region.height),
-                                       withCursor ? 1 : 0) == 0 else { return nil }
-        return image(from: pixels, width: width, height: height)
-    }
 
     private static func image(from pixels: [UInt8], width: Int, height: Int) -> CGImage? {
         guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }

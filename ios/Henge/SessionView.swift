@@ -73,9 +73,6 @@ struct SessionView: View {
     @AppStorage(HardwareMouse.scrollSpeedKey) private var scrollSpeed = 0.1
 
     @State private var typing = false
-    /// The window's size (the `full` the layout is built from), kept for the typing loupe's
-    /// capture, which runs its own way and has no layout beside it.
-    @State private var fullSize = CGSize.zero
     /// The keyboard is up because a text field in the Mac took the text, not because the person
     /// pressed the button: only that one goes away by itself when the field lets go.
     @State private var typingFromFocus = false
@@ -86,7 +83,7 @@ struct SessionView: View {
     /// came back into the row for a moment on its way out.
     @State private var zoomMode: Bool?
     @State private var showDetails = false
-    @State private var controlsHidden = true
+    @State private var controlsHidden = false
     @State private var showRevealHint = false
     @AppStorage("henge.controls.hintsShown") private var revealHintsShown = 0
     @AppStorage(VolumeClicks.inputModeKey) private var inputMode = VolumeClicks.InputMode.touchscreen
@@ -112,23 +109,6 @@ struct SessionView: View {
     @State private var zoomCentre = CGPoint(x: 0.5, y: 0.5) // where the zoomed view is, 0...1 of the Mac's screen
     @State private var map: UIImage?
     @State private var zoomFollowing: Task<Void, Never>?
-    @State private var loupeCentre = CGPoint(x: 0.5, y: 0.5) // where the typing loupe looks, 0...1 of the Mac's screen
-    @State private var loupeImage: UIImage?
-    /// Whether the loupe is wanted for this keyboard: it shows once the pointer is in
-    /// the lower half of the Mac's screen — the half the keyboard usually covers — or
-    /// at the login screen (or where the guest reports no pointer), and stays for the
-    /// rest of the keyboard: typed text parks the hidden cursor at a corner.
-    @State private var loupeWanted = false
-    /// Where the loupe opened: its centre read once, when the keyboard came up and the
-    /// pointer still had its place, and held while the keyboard stays. While text is typed
-    /// the guest parks its hidden cursor at the screen's corner, and following that word
-    /// dragged the picture off to 0, 0; the loupe stands still instead.
-    @State private var loupeHome: CGPoint?
-    @State private var loupeFollowing: Task<Void, Never>?
-    /// The loupe mounted: it is set and cleared animated, so its own small scale and
-    /// fade play when the keyboard closes instead of the view popping out with the
-    /// typing flag.
-    @State private var loupeShown = false
     @State private var nativeTouch = NativeTouchSession()
     @State private var helperRunning = false
     /// The Guest Tools helper's interface version (Sharing.helperVersion): below
@@ -159,13 +139,9 @@ struct SessionView: View {
     /// Settings › Appearance's Liquid Glass: off by default. On, the floating pill takes the
     /// system's Liquid Glass behind it (`glassEffect`, iOS 26) in place of the thin material.
     @AppStorage(Desk.liquidGlassKey) private var liquidGlass = false
-    /// The Touch Bar relay, observed so the loupe's room lays out again when the strip
-    /// arrives and rises as soon as the bar is there.
-    @ObservedObject private var touchBar = TouchBarRelay.shared
     @State private var shown = CGSize(width: 0.5, height: 0.5) // how much of the Mac's screen the zoomed view shows
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.displayScale) private var displayScale
     /// The Details page's wash reads the appearance its background takes, the way the
     /// status overlays' does (`StatusOverlay`): dark for a session, as it always is.
     @Environment(\.colorScheme) private var colorScheme
@@ -216,10 +192,6 @@ struct SessionView: View {
                     .frame(width: layout.screen.width, height: layout.screen.height)
                     .clipShape(RoundedRectangle(cornerRadius: layout.corner, style: .continuous))
                     .overlay {
-                        // The faint rim marking the display's edge — the same one the
-                        // keyboard's loupe wears. Not on a display that fills the device:
-                        // its edge is the device's own there, and the rim would draw a
-                        // line just inside it while the Mac sits idle.
                         if layout.corner > 0, !layout.fullBleed {
                             RoundedRectangle(cornerRadius: layout.corner, style: .continuous).stroke(Color.white.opacity(0.16), lineWidth: 0.5)
                         }
@@ -238,7 +210,7 @@ struct SessionView: View {
                             if nativeTouch.ready && !display.isExternal {
                                 NativeTouchSurface(imageRect: layout.screen.offsetBy(dx: -layout.touch.minX, dy: -layout.touch.minY),
                                                    revealsControls: controlsHidden,
-                                                   acceptsTouches: !typing)
+                                                   acceptsTouches: true)
                             } else {
                                 /* The touch screen's range is the visible screen inside the
                                    full-window touch view (imageRect, as the native touch
@@ -246,7 +218,7 @@ struct SessionView: View {
                                    a tap lands offset by the letterbox border. */
                                 Trackpad(imageRect: layout.fillsPhone
                                     ? layout.screen.offsetBy(dx: -layout.touch.minX, dy: -layout.touch.minY) : nil,
-                                    acceptsTouches: !typing)
+                                    acceptsTouches: true)
                             }
                         }
                         .frame(width: layout.touch.width, height: layout.touch.height)
@@ -265,12 +237,6 @@ struct SessionView: View {
                     }
                 }
                 .allowsHitTesting(!veilDanger)
-                typingLoupe(layout)
-                // The Mac's Touch Bar, above the keyboard while it is up (Settings › Keyboard,
-                // off by default): the shelf watches the relay itself, so a new strip redraws
-                // only the strip. It stands over the loupe, and the loupe gives way to its
-                // place (`loupeRoom`): the strip is what says the screen's word while it is
-                // up, the loupe what shows the screen's picture.
                 if typing && touchBarOn {
                     TouchBarShelf(full: full, keyboard: insets.bottom)
                         // Above every row, the tool buttons included, while both cross the
@@ -358,12 +324,10 @@ struct SessionView: View {
             }
             .onAppear {
                 shown = layout.shown
-                fullSize = full
                 AbsolutePointer.screen = display.isExternal ? nil : layout.screen
                 TouchBarRelay.shared.bootStarted()
                 TouchBarRelay.shared.setWanted(touchBarOn)
             }
-            .onChange(of: full) { _ in fullSize = full }
             .onChange(of: layout.shown) { shown = $0 }
             .onChange(of: layout.screen) { AbsolutePointer.screen = display.isExternal ? nil : $0 }
             .onChange(of: full) { _ in PointerLock.set(!pointerNeeded) } // a window filling the screen, or no longer
@@ -418,23 +382,7 @@ struct SessionView: View {
         }
         .onChange(of: zoomed) { on in
             zoomFollowing?.cancel()
-            // The loupe's task is `loupeActive`'s to start and stop (`!zoomed` is part
-            // of it): cancelling it here too could kill the one just started when the
-            // zoom ends with the keyboard still up.
             zoomFollowing = on ? Task { await followPointer() } : nil
-        }
-        .onChange(of: loupeActive) { active in
-            loupeFollowing?.cancel()
-            if !active {
-                // The next keyboard opens where its pointer is, not where this one did,
-                // and decides again whether the loupe is wanted.
-                loupeHome = nil
-                loupeWanted = false
-            }
-            loupeFollowing = active ? Task { await followTypingLoupe() } : nil
-            // In and out animated, so the close plays the loupe's own transition while the
-            // keyboard slides away under it, instead of the view popping out with the flag.
-            withAnimation(reduceMotion ? nil : DeskMotion.panel) { loupeShown = active }
         }
         .onChange(of: display.isExternal) { _, external in
             if external { nativeTouch.stop() }
@@ -769,14 +717,6 @@ struct SessionView: View {
     /// The login-screen latch has already asked this boot: a later sample or walk must
     /// not ask a second time.
     @State private var loginScreenAsked = false
-    /// Whether the Mac is at its login screen now. The Face ID latch only says the
-    /// login screen has been seen since boot, not that it is still there, so the loupe's
-    /// bottom-centre look cannot key off it forever. This clears when the engine's own
-    /// walk finds no SecurityAgent any more — three process-list walks in a row, the Mac
-    /// logged in — or once the biometric unlock has typed the password in; a console
-    /// lock event arms it again, and the engine's gone latch clears with it.
-    @State private var atLoginScreen = false
-    @State private var loginCleared = false
     /// This session picked the Mac up from a save: its picture is already on screen
     /// (no paint to wait for), and its login screen, if it was at one, is the same one.
     @State private var macResumed = false
@@ -784,32 +724,13 @@ struct SessionView: View {
     private func watchBiometricUnlock() async {
         lockEventsSeen = 0
         loginScreenAsked = false
-        atLoginScreen = false
-        loginCleared = false
         var lockEvents: UInt32 = 0
         while !Task.isCancelled {
             let events = henge_vm_lock_events()
             let login = henge_vm_login_screen_seen() == 1
-            var relocked = false
             if events > lockEvents {
                 lockEvents = events
-                relocked = true
-                // The screen may be locked again: the engine's gone latch clears, so its
-                // walk looks for SecurityAgent at the re-locked screen, and the loupe
-                // watches its password box until the next unlock.
                 henge_vm_login_reset()
-                loginCleared = false
-                atLoginScreen = true
-            }
-            if login, !loginCleared, !atLoginScreen {
-                atLoginScreen = true
-            }
-            // The Mac is logged in: three of the engine's walks entered the process list
-            // and found no SecurityAgent. Not the tick of a re-lock — that reset is the
-            // walk's own order to look again.
-            if atLoginScreen, !loginCleared, !relocked, henge_vm_login_screen_gone() == 1 {
-                loginCleared = true
-                atLoginScreen = false
             }
             // Either sign is the one login screen: both are marked together, so the console
             // event and the latch never ask twice for the same screen. A later lock's own
@@ -887,13 +808,6 @@ struct SessionView: View {
             HengeLog.log("input", "biometric unlock: typing the password into the login screen")
             await Keys.typeSlowly(password)
             Keys.type("\n")
-            // The password is in and Return goes to the login window: it closes within
-            // a moment, so the loupe stops looking at the password box once it is gone.
-            Task { @MainActor in
-                try? await Task.sleep(for: .seconds(2))
-                loginCleared = true
-                atLoginScreen = false
-            }
         } catch {
             HengeLog.log("input", "biometric unlock: \(error.localizedDescription)")
         }
@@ -904,13 +818,6 @@ struct SessionView: View {
     /// insists is running — every click on the veil's buttons went into the guest and the
     /// buttons did nothing. Finishing a shutdown counts too, the transient before the stop.
     private var pointerNeeded: Bool { state == 2 || state == 3 || bootFailed || showDetails || confirmStop || bootFailure != nil || pausing || pauseError != nil || shuttingDown || confirmForce }
-
-    /// The typing loupe is up: the keyboard is up, the screen is not already zoomed in
-    /// (there the whole screen is big, and a loupe would say nothing new), the Mac is
-    /// running and its screen is the one on this device. The view adds the landscape
-    /// check from the current layout, so a rotation never leaves an old orientation
-    /// behind: in portrait the picture already fills the width and a loupe says nothing new.
-    private var loupeActive: Bool { typing && !zoomed && state == 1 && !display.isExternal }
 
     /// The zoom tools are the Magic Trackpad 2's. A Mac keeps the pointer it started with, so
     /// `zoomMode` — the engine's mode read while the Mac runs, once — is what this session's
@@ -951,8 +858,8 @@ struct SessionView: View {
         var barY: CGFloat?    // where the controls go in the space beside the screen, if it has room for them
         /// The display flush with the device's own edges on every side: there the faint
         /// rim that marks its edge would only draw a line inside the device's edge, and
-        /// stands down. A display pulled in from an edge (the upright window, the typing
-        /// step-back, an iPad's insets) keeps it.
+        /// stands down. A display pulled in from an edge (the upright window, the keyboard
+        /// layout, an iPad's insets) keeps it.
         let fullBleed: Bool
 
         var shown: CGSize {
@@ -962,20 +869,7 @@ struct SessionView: View {
         init(full: CGSize, insets: EdgeInsets, landscape: Bool, zoomed: Bool, typing: Bool, centre: CGPoint, aspect: CGFloat) {
             self.insets = insets
             let big = full.height >= 600 // an iPad on its side, or a window on one
-            // The picture's corner. Edge to edge the picture takes the device screen's own
-            // shape — the device's round corners exactly, as the display is the screen.
-            // Pulled in from that edge — the typing step-back, or the turn to upright — the
-            // corner comes back and stays concentric with the device border: the device's own
-            // corner (`Device.screenCornerRadius`) less the pull-in beyond the strip the
-            // picture must stay out of, at least that pull-in itself, so it scales down with
-            // the shrinking picture instead of staying one flat cut, and a keyboard opening
-            // starts the animation from the device's corners rather than a square display.
             let hostCorner: CGFloat = Device.screenCornerRadius
-            func concentric(_ pullIn: CGFloat, buffer: CGFloat) -> CGFloat {
-                let beyond = pullIn - buffer
-                if beyond <= 0 { return hostCorner }
-                return max(hostCorner - beyond, beyond)
-            }
             if zoomed {
                 // Upright, as tall as the device. On its side, bigger than it fits: a big screen needs less.
                 let height = landscape ? full.height * (big ? 1.5 : 2) : max(full.height - insets.bottom, full.width / aspect)
@@ -989,22 +883,18 @@ struct SessionView: View {
                 toolsY = 0
                 pad = .zero
             } else if landscape, big {
+                // Room to keep the controls off the Mac's menu bar, and the Mac above the on-screen keyboard.
+                let bar: CGFloat = 62
+                let room = typing ? full.height - insets.bottom - insets.top - bar - 8 : full.height
                 // An iPad keeps clear of its side insets; a big iPhone (iPhone Duo) fills edge to edge.
                 let side = Device.isPad ? 2 * max(insets.leading, insets.trailing) : 0
-                let rest = max(min(full.height, (full.width - side) / aspect), 200)
-                // While the keyboard is up the Mac keeps its size: it steps back to 0.95 of
-                // it and stays under the controls, and the keyboard lies over its lower
-                // part. Fitting the picture above the keyboard shrank the whole Mac to a
-                // stamp, and the guest was unreadable for as long as typing lasted.
-                let height = typing ? rest * 0.95 : rest
+                let height = max(min(room, (full.width - side) / aspect), 200)
                 let width = height * aspect
-                // The picture stays centred while typing: the keyboard and the controls
-                // layer over it instead of pushing it into a row below them.
-                let y = (full.height - height) / 2
+                let y = typing ? insets.top + bar : (full.height - height) / 2
                 screen = CGRect(x: (full.width - width) / 2, y: y, width: width, height: height)
                 touch = CGRect(origin: .zero, size: full)
                 fillsPhone = true
-                corner = typing ? concentric((rest - height) / 2, buffer: 0) : hostCorner
+                corner = typing ? 10 : hostCorner
                 toolsY = 0
                 pad = .zero
                 if y - insets.top >= 54 { barY = insets.top + (y - insets.top) / 2 }
@@ -1022,18 +912,10 @@ struct SessionView: View {
             } else {
                 let width = full.width - 16
                 let height = width / aspect
-                // Upright, the screen sits in the middle of the window — and stays there
-                // unless the keyboard and the bar above it would cover it: only then does
-                // it move up, to 8 points below the top safe edge, the same distance its
-                // sides keep. Moving it whenever the keyboard showed moved it off centre
-                // even when nothing covered it.
-                let rest = (full.height - height) / 2
-                let covered = typing && rest + height > full.height - insets.bottom
-                let y = covered ? insets.top + 8 : rest
-                screen = CGRect(x: 8, y: y, width: width, height: height)
+                screen = CGRect(x: 8, y: insets.top + 6, width: width, height: height)
                 touch = screen
                 fillsPhone = false
-                corner = concentric(width < full.width - 16 ? 8 : 0, buffer: 8)
+                corner = 8
                 toolsY = screen.maxY + 10
                 let top = typing ? screen.maxY + 8 : toolsY + 54 + 10
                 let bottom = full.height - insets.bottom - (typing ? 8 : 0)
@@ -1264,31 +1146,9 @@ struct SessionView: View {
         // Settings › Appearance's Liquid Glass: on, the pill takes the system's glass
         // (`glassEffect`, iOS 26) in place of the thin material behind it.
         .deskGlass(in: Capsule(), liquid: liquidGlass)
-        // Where the pill sits: beside the Mac when there is room, at the top while
-        // landscape, and at the bottom upright.
-        let y = layout.barY ?? (landscape ? top + 25 : layout.touch.height - layout.insets.bottom - 34)
-        let gone = controlsHidden || typing
-        if landscape {
-            // The hide is the bring-up run backwards: the pill climbs back up out of the
-            // edge it rose from — the same travel the rise's move gives it, the rise's own
-            // curve with it — and mounted rather than removed, so no removal can cut the
-            // motion short the way the instant disappear did. Gone, it answers nothing.
-            pill
-                .position(x: layout.touch.midX, y: y)
-                .offset(y: gone ? -50 : 0)
-                .opacity(gone ? 0 : 1)
-                .allowsHitTesting(!gone)
-                .accessibilityHidden(gone)
-                .animation(reduceMotion ? nil : DeskMotion.toolsRise, value: gone)
-        } else {
-            // The transition sits on the positioned pill — the conditional's own view: inside
-            // `.position` the hide took the pill away with no animation at all, while the rise
-            // slid it in. Outermost, the hide plays the move back out as the rise plays it in.
-            if !controlsHidden && !typing {
-                pill
-                    .position(x: layout.touch.midX, y: y)
-                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-            }
+        if !controlsHidden {
+            let y = layout.barY ?? (landscape || typing ? top + 25 : layout.touch.height - layout.insets.bottom - 34)
+            pill.position(x: layout.touch.midX, y: y)
         }
         if zoomed { zoomMap(layout) }
     }
@@ -1340,176 +1200,6 @@ struct SessionView: View {
         c.y = min(max(c.y, shownY / 2), 1 - shownY / 2)
         guard c != zoomCentre else { return }
         withAnimation(.linear(duration: 0.08)) { zoomCentre = c }
-    }
-
-    // MARK: The typing loupe
-
-    /// The piece of the Mac's screen the loupe shows, as a share of the whole screen:
-    /// just under a third across — less magnification than the quarter it was, so the
-    /// line being typed reads big without the zoom running away with it, and the text
-    /// before and after the pointer stays in the picture.
-    private static let loupeShare = CGSize(width: 0.32, height: 0.32)
-
-    /// The loupe's width: a bit under half the screen across (or as much of its height as
-    /// the loupe's shape fits), big enough to read what is typed, small enough to leave
-    /// the Mac's own picture room around it, and the same in the loupe and in its capture.
-    private static func loupeWidth(full: CGSize, aspect: CGFloat) -> CGFloat {
-        max(200, min(full.width, full.height * aspect) * 0.42)
-    }
-
-    /// The room the loupe has: the screen above the keyboard, less the Touch Bar's own
-    /// strip when one is there. Before the guest's Touch Bar is present (the helper has not
-    /// answered, no strip has come) the loupe sits right over the keyboard and rises when
-    /// the bar comes in. `touchBar` is the observed relay, so the room is laid out again as
-    /// the bar arrives and the loupe moves up with it.
-    private func loupeRoom(_ layout: Layout) -> CGRect {
-        let relay = touchBar
-        // The strip's place held while the loupe fades out with the keyboard (`loupeShown`),
-        // so its last frames do not drop the strip's height in one step.
-        let bar = (typing || loupeShown) && touchBarOn && relay.ready
-            ? TouchBarShelf.height(full: layout.touch.size, strip: relay.strip ?? relay.lastStrip) + 8 : 0
-        return CGRect(x: 0, y: layout.insets.top, width: layout.touch.width,
-                      height: max(layout.touch.height - layout.insets.top - layout.insets.bottom - bar, 120))
-    }
-
-    /// The zoom popup's shape again, turned inside out: the map showed the whole screen
-    /// small, with the zoomed view marked on it; this shows a zoomed piece large, with
-    /// nothing marked — the piece is the point. It sits just above the keyboard (and the
-    /// Touch Bar's strip, when the shelf is up), anchored to the bottom of the room they
-    /// leave so it never hides under them, and it is mounted and driven by its own
-    /// opacity and scale (`loupeShown`, `loupeWanted`), so closing the keyboard plays its
-    /// small shrink and fade out while the keyboard slides away instead of the view
-    /// popping out in one frame; `.onChange(of: loupeActive)` stops its capture, and
-    /// zooming in hides it, so the map takes the corner. It wears the guest display's own
-    /// outline — the same faint rim the screen itself has — instead of a panel of glass
-    /// around it.
-    @ViewBuilder private func typingLoupe(_ layout: Layout) -> some View {
-        // Landscape is the only layout whose whole screen fills the device without zoom;
-        // checking the layout directly keeps the loupe out of portrait after any rotation.
-        if layout.fillsPhone {
-            let room = loupeRoom(layout)
-            let width = min(Self.loupeWidth(full: layout.touch.size, aspect: mac.aspect), room.height * mac.aspect)
-            let height = width / mac.aspect
-            let shown = loupeShown && loupeWanted
-            ZStack(alignment: .topLeading) {
-                Color.black
-                if let loupeImage {
-                    Image(uiImage: loupeImage).resizable().interpolation(.high)
-                }
-            }
-            .frame(width: width, height: height)
-            .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
-            // The guest display's outline: the same faint rim, no thicker here than there.
-            .overlay {
-                RoundedRectangle(cornerRadius: 9, style: .continuous).stroke(Color.white.opacity(0.16), lineWidth: 0.5)
-            }
-            // Its own animation on the flag, so it plays both ways however the keyboard
-            // was closed — the keyboard's own hide key or the pill's button. In on the
-            // panel spring; out quicker than the keyboard's own minimize, so it has faded
-            // before the keyboard reaches the bottom instead of sitting there for the last
-            // of the spring.
-            .scaleEffect(shown ? 1 : 0.92)
-            .opacity(shown ? 1 : 0)
-            .position(x: layout.touch.midX, y: room.maxY - height / 2 - 10)
-            .animation(reduceMotion ? nil : shown ? DeskMotion.panel : DeskMotion.loupeOut, value: shown)
-            .allowsHitTesting(false)
-            .accessibilityHidden(!shown)
-        }
-    }
-
-    /// The loupe's picture, kept fresh while the keyboard is up: the piece of the Mac's
-    /// screen where the loupe opened, drawn straight from that piece of the screen at the
-    /// size the loupe draws it, so what is being typed shows as it is typed and stays
-    /// sharp. The picture is taken again when the guest has drawn a new frame — a still
-    /// screen costs nothing — and the GPU draws it
-    /// (`hv_pvg_metal_snapshot_region`), so a frame is never caught half drawn: that
-    /// tearing was the flicker the loupe showed on the surfaces that move. The region
-    /// is the same share of the screen the crop was, with the guest's pointer left out of
-    /// it (the engine's `with_cursor` 0); the loupe only runs while typing,
-    /// on a 33 ms tick, and a snapshot that fails (nothing drawn yet) leaves the last
-    /// picture standing rather than blanking the popup.
-    private func followTypingLoupe() async {
-        var frames = henge_vm_gpu_frames()
-        var havePicture = false
-        while !Task.isCancelled {
-            var x: Int32 = 0, y: Int32 = 0
-            let havePointer = henge_vm_pointer(&x, &y) == 0
-            let pointerPlace = havePointer
-                ? Self.loupeCentre(for: CGPoint(x: CGFloat(x) / CGFloat(mac.screen.width),
-                                                y: CGFloat(y) / CGFloat(mac.screen.height)))
-                : loupeCentre
-            let login = atLoginScreen
-            if loupeActive {
-                // The loupe opens when the pointer is in the lower half of the display —
-                // the half the keyboard usually covers — or at the login screen, wherever
-                // the pointer is. A Mac that reports no pointer (the guest hides it) still
-                // opens it, looking at the middle, as it did before the rule. The pointer
-                // is read every tick until it opens, so a keyboard opened before the
-                // field is tapped opens the loupe once the pointer is there; once it has
-                // opened for this keyboard it stays for it, since typed text hides the
-                // cursor and the guest parks it at the screen's corner, and a later
-                // reading of that corner must not hide it again.
-                if login || !havePointer || CGFloat(y) >= CGFloat(mac.screen.height) / 2 {
-                    loupeWanted = true
-                }
-                // It stands still where it opened, not following the pointer: after the
-                // field is being typed in, the parked cursor sat at 0, 0 and following
-                // it dragged the picture away from the field. At the login screen it
-                // only looks at the bottom centre, where the password box is.
-                let centre: CGPoint
-                if login {
-                    centre = Self.loupeCentre(for: CGPoint(x: 0.5, y: 1.0))
-                } else {
-                    if loupeHome == nil, havePointer { loupeHome = pointerPlace }
-                    centre = loupeHome ?? pointerPlace
-                }
-                // No frame is cropped while the loupe is hidden: not wanted (the
-                // pointer was above the lower half), or the page is not the one that
-                // draws it (portrait, or the zoom map in its corner). Its picture is
-                // taken again when it next shows, so nothing stale can appear. The
-                // window's size is not read until it has been laid out (zero), and
-                // then nothing is put away yet.
-                if loupeShown && loupeWanted && (fullSize == .zero || fullSize.width > fullSize.height) {
-                    let drawn = henge_vm_gpu_frames()
-                    if !havePicture || drawn != frames {
-                        frames = drawn
-                        // The loupe is drawn at the screen's own scale, so the region is
-                        // sampled at that many pixels and stays sharp.
-                        let width = max(1, Int((Self.loupeWidth(full: fullSize, aspect: mac.aspect) * displayScale).rounded()))
-                        let height = max(1, Int((CGFloat(width) / mac.aspect).rounded()))
-                        let region = CGRect(x: centre.x - Self.loupeShare.width / 2,
-                                            y: centre.y - Self.loupeShare.height / 2,
-                                            width: Self.loupeShare.width, height: Self.loupeShare.height)
-                        // Off the main thread: the crop waits for the GPU's frame, and the
-                        // keyboard must not wait with it.
-                        let image = await Task.detached(priority: .userInitiated) {
-                            MacPreview.capture(region: region, width: width, height: height, withCursor: false)
-                        }.value
-                        if let image {
-                            // Animated, so the loupe's first picture rides its own transition
-                            // in — a later frame is a swap the Image makes with no motion.
-                            withAnimation(reduceMotion ? nil : DeskMotion.panel) { loupeImage = UIImage(cgImage: image) }
-                            havePicture = true
-                        }
-                    }
-                } else {
-                    havePicture = false
-                }
-            } else {
-                // Between keyboards: keep the centre at the pointer's place, so the next
-                // loupe opens looking at what the pointer is over.
-                if havePointer { loupeCentre = pointerPlace }
-            }
-            try? await Task.sleep(for: .milliseconds(33))
-        }
-    }
-
-    /// The loupe's centre for a pointer place: the pointer itself, pushed back inside
-    /// the screen by half the piece, so the piece never shows past an edge — at a corner
-    /// the held-in centre is what keeps the caret in the picture.
-    private static func loupeCentre(for pointer: CGPoint) -> CGPoint {
-        CGPoint(x: min(max(pointer.x, loupeShare.width / 2), 1 - loupeShare.width / 2),
-                y: min(max(pointer.y, loupeShare.height / 2), 1 - loupeShare.height / 2))
     }
 
     // MARK: Status
@@ -1812,15 +1502,10 @@ struct SessionView: View {
         framesOut = 0
         framesIn = 0
         zoomed = false
-        // A guest starts with the controls out of the way; the first few starts say how
-        // to bring them back, the way hiding them does.
-        controlsHidden = true
+        controlsHidden = false
+        Sharing.controlsHidden = false
+        showRevealHint = false
         typing = false
-        if revealHintsShown < 3 {
-            revealHintsShown += 1
-            showRevealHint = true
-            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { showRevealHint = false }
-        }
         zoomCentre = CGPoint(x: 0.5, y: 0.5)
         map = nil
         showWallpaperTip = false
@@ -1941,20 +1626,12 @@ struct SessionView: View {
         var lastSwaps = henge_vm_display_swaps()
         var lastRefreshes = henge_vm_display_refreshes()
         var tick = 0
-        var placedPointer = false
         while !Task.isCancelled {
             state = henge_vm_state()
             if state == 1, zoomMode == nil { zoomMode = henge_vm_pointer_mode() == HV_POINTER_TRACKPAD }
             if state == 3 || state == 4 { /* starting, stopping, or paused while Henge is in the background */
                 try? await Task.sleep(nanoseconds: 100_000_000)
                 continue
-            }
-            // A cold boot starts with the Mac's pointer at the bottom centre, where the
-            // login password field sits, so the typing loupe opens on that field.
-            if state == 1, !resumed, !placedPointer {
-                henge_vm_pointer_at(0.5, 1.0)
-                placedPointer = true
-                HengeLog.log("session", "pointer at bottom centre for the login field")
             }
             userCode = userCode || henge_vm_guest_el0() != 0
             let now = Date(), blocks = henge_vm_blocks()

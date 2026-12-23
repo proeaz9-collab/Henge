@@ -6,9 +6,6 @@ import UIKit
 struct NativeTouchSurface: UIViewRepresentable {
     let imageRect: CGRect
     let revealsControls: Bool
-    /// Whether a finger on the screen reaches the Mac: the keyboard is up (the typing
-    /// loupe is what the screen is for then), and until it goes the screen takes no
-    /// touches — a thumb resting on it must not move the Mac's pointer under the loupe.
     let acceptsTouches: Bool
 
     func makeUIView(context: Context) -> Surface { Surface() }
