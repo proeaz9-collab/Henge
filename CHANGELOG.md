@@ -6,6 +6,15 @@ Every change keeps its original author in the git history.
 
 ## Unreleased
 
+### A disk request wakes one worker, not all four
+- `virtio-blk`'s `notify` woke every sleeping worker for each kick, though the guest often has one
+  or two requests out: three of them took the lock, found nothing and slept again, on cores the
+  guest's CPUs want. It wakes as many as there are new requests now (`devices/virtio_blk.c`).
+- Measured on a Linux host (4 cores, 16 KB reads of a file in memory, this file's code on a stand-in
+  machine, three runs each): one request at a time 47-52 -> 30-33 us and 57-63 -> 27-29 us of CPU;
+  two 23-27 -> 14 us; four and more unchanged. Not measured on a device yet, where the storage's own
+  time comes on top.
+
 ### 9950ef5 boots three times clean and the builds after it do not: the TLBI-by-ASID skip is reverted
 - `9950ef5` (2026-12-18) booted three times in a row with no crypto panic, and everything after
   it dies the same way 60-120 s in, so the regression is in `310d156` and later, not in the

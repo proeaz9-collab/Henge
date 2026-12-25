@@ -203,7 +203,7 @@ static void *worker(void *opaque) {
 /* CPU thread: hand everything the driver made available to the worker, while the ring has room. */
 static void notify(HvVirtio *v, int q) {
     HvVirtioBlk *b = v->dev;
-    int any = 0;
+    int fresh = 0;
     while (b->submitted - b->published < HV_VBLK_RING) {
         HvVblkReq *r = &b->ring[b->submitted % HV_VBLK_RING];
         int got = hv_virtq_pop(v, q, &r->e);
@@ -223,9 +223,13 @@ static void notify(HvVirtio *v, int q) {
         pthread_mutex_lock(&b->mu);
         __atomic_store_n(&b->submitted, b->submitted + 1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&b->mu);
-        any = 1;
+        fresh++;
     }
-    if (any) pthread_cond_broadcast(&b->cv);
+    /* A worker for each new request, not all of them for one: the rest would only take the lock, find
+       nothing and sleep again, on cores the guest's CPUs want. A worker already running looks for more
+       before it sleeps, and the end of a fence still wakes everyone. */
+    if (fresh >= HV_VBLK_WORKERS) pthread_cond_broadcast(&b->cv);
+    else while (fresh--) pthread_cond_signal(&b->cv);
 }
 
 void hv_virtio_blk_drain(HvVirtioBlk *b) {
