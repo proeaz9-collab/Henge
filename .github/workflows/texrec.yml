@@ -1,0 +1,12 @@
+name: Texture records
+on:
+  push:
+    branches: [claude/blender-test]
+    paths: [tools/blender/texrec.m, .github/workflows/texrec.yml]
+jobs:
+  texrec:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: clang -fobjc-arc -O1 -framework Foundation -framework Metal tools/blender/texrec.m -o texrec && ./texrec
