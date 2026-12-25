@@ -18,7 +18,7 @@ METAL_LIBS = -framework Foundation -framework QuartzCore -framework Metal -frame
 
 TESTS = $(B)/test_classify $(B)/test_jit_region $(B)/test_operands $(B)/test_jit $(B)/test_mem \
           $(B)/test_mmu $(B)/test_exc $(B)/test_devices $(B)/test_dt_fixup $(B)/test_shutdown \
-          $(B)/test_pvg_surface $(B)/test_pvg_mapper $(B)/test_usb_touchscreen \
+          $(B)/test_pvg_surface $(B)/test_pvg_texture $(B)/test_pvg_mapper $(B)/test_usb_touchscreen \
           $(B)/test_net_wait $(B)/test_share $(B)/test_serial $(B)/test_platform \
           $(B)/test_trans_cache $(B)/test_legacy_vmm $(B)/test_aux_nvram $(B)/test_vtdec $(B)/test_proc_scan
 
@@ -156,6 +156,9 @@ $(B)/test_pvg_surface: tests/test_pvg_surface.c devices/pvg_surface.c devices/pv
 
 $(B)/test_pvg_mapper: tests/test_pvg_mapper.c $(ENGINE) $(B)/gicv3.o $(B)/pvg_lite.o
 	$(CC) $(CFLAGS) -Wno-unused-parameter $^ -framework CoreFoundation -o $@
+
+$(B)/test_pvg_texture: tests/test_pvg_texture.c devices/pvg_texture.h | $(B)
+	$(CC) $(CFLAGS) tests/test_pvg_texture.c -o $@
 
 test-pvg-surface: $(B)/test_pvg_surface
 	$(B)/test_pvg_surface

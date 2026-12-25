@@ -6,6 +6,15 @@ Every change keeps its original author in the git history.
 
 ## Unreleased
 
+### Textures of depth and stencil together (Blender's empty 3D view)
+- macOS 13.6's driver describes them as object type 12, which Henge did not know: the texture was never
+  made and every pass with one attached was skipped, so Blender 3.6 on Metal showed its windows and an
+  empty scene. It is type 3's entry with a second layout, the stencil's (`devices/pvg_texture.h`,
+  `makeTexture`); the two planes travel to and from guest memory separately, as Metal wants.
+- `useResources` in a compute encoder (command 135) is replayed instead of skipped.
+- The layout is read from the first 96 bytes of an entry in a user's henge.log; the stencil's rows are
+  past those and are taken to have the same form. Not yet seen drawing on a device.
+
 ### An experiment: Blender 3.6 on the guest's GPU
 - `tools/guest/Blender-Metal.command` copies Blender 3.6 to the user's Applications folder, signs the
   copy locally and opens it with Metal, telling that one process the GPU's argument buffers are tier 2
