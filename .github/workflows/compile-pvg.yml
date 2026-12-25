@@ -1,0 +1,26 @@
+name: Compile pvg_metal
+on:
+  push:
+    branches: [claude/blender-test]
+    paths: [.github/workflows/compile-pvg.yml]
+permissions:
+  contents: read
+jobs:
+  compile:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15-intel, macos-26-intel]
+        ref: [claude/blender-depth, claude/perf-ventura]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - run: |
+          if [ -d /Applications/Xcode_26.3.app ]; then export DEVELOPER_DIR=/Applications/Xcode_26.3.app/Contents/Developer; fi
+          xcrun --sdk iphoneos --show-sdk-version
+          xcrun --sdk iphoneos clang -target arm64-apple-ios17.0 -std=gnu11 -fobjc-arc -O2 -Wall -Icore -Ihost -Idevices -c devices/pvg_metal.m -o ios.o
+          cc -std=gnu11 -Wall -Wextra -Werror tests/test_pvg_texture.c -o t && ./t
+          echo COMPILED-OK
