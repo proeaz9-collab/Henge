@@ -1,7 +1,7 @@
 #!/bin/bash
 # Blender 3.6 on the GPU, as an experiment: makes a copy of the app that is told the GPU's argument
 # buffers are tier 2 (see blender-metal/tier2.c) and opens it with Metal. The original is not changed.
-# Run in the guest: bash Blender-Metal.command   Remove: delete "Blender36-Metal.app" in your
+# Run in the guest: bash Blender-Metal.command (add --debug-gpu for a detailed, slower log)   Remove: delete "Blender36-Metal.app" in your
 # Applications folder. Made by blender-metal/build.sh; needs no developer tools.
 set -u
 src=${BLENDER_APP:-}
@@ -32,7 +32,7 @@ crash="${TMPDIR:-/tmp}/blender.crash.txt"
 rm -f "$crash"
 echo "Запускаю Blender на відеочипі. Перший запуск може бути довгим."
 { sw_vers; sysctl -n hw.model; } > "$log" 2>&1
-DYLD_INSERT_LIBRARIES="$lib" "$dst/Contents/MacOS/Blender" --gpu-backend metal --debug-gpu "$@" 2>&1 | tee -a "$log"
+DYLD_INSERT_LIBRARIES="$lib" "$dst/Contents/MacOS/Blender" --gpu-backend metal "$@" 2>&1 | tee -a "$log"
 code=${PIPESTATUS[0]}
 { echo "exit $code"; [ -f "$crash" ] && cat "$crash"; } >> "$log"
 echo "Blender закрився (код $code). Звіт: $log"

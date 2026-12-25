@@ -11,7 +11,9 @@ Every change keeps its original author in the git history.
   copy locally and opens it with Metal, telling that one process the GPU's argument buffers are tier 2
   (macOS's paravirtual driver answers tier 1, and Blender refuses that at the door). 3.6 itself uses
   argument buffers only for the samplers of shaders with more than 16 textures. The original app and
-  the system are not changed. Not yet seen working in a guest.
+  the system are not changed. On GitHub's macOS 15 virtual Mac (the same
+  paravirtual GPU) the copy opened and drew its window with Metal, but that driver answers tier 2 by
+  itself: on one that answers tier 1, as macOS 13.6 in Henge does, it is not yet seen working.
 
 ### Shorter code for the guest's loads and stores
 - An access on SP with an offset copied SP to a scratch register and then added the offset; the one
