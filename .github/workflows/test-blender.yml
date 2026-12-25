@@ -1,0 +1,32 @@
+# Opens Blender on GitHub's virtual Macs, which have Apple's paravirtual GPU as Henge's Mac does
+# (but Apple's host side of it, and a newer macOS than 13). Runs on pushes to this one branch.
+name: Test Blender
+
+on:
+  push:
+    branches: [claude/blender-test]
+
+permissions:
+  contents: read
+
+jobs:
+  blender:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {series: "3.6", backend: opengl}
+          - {series: "4.5", backend: metal}
+    name: Blender ${{ matrix.series }} (${{ matrix.backend }})
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Open Blender
+        run: tools/blender/test.sh out ${{ matrix.series }} ${{ matrix.backend }}
+      - name: Keep logs and pictures
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blender-${{ matrix.series }}
+          path: out
