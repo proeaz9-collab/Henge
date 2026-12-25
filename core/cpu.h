@@ -32,7 +32,9 @@ static inline uint64_t hv_exec_key(uint64_t page_va, int64_t addend) {
 }
 
 #define HV_TLB_PAGE_BITS 14
-#define HV_TLB_ADJ 15
+/* Bytes - 1 of the access whose check needs no add at all: 8, the commonest (46-49% of the loads and
+   stores in Blender 3.6 and its libraries; 16 bytes are 24-28%). */
+#define HV_TLB_ADJ 7
 #define HV_TLB_INVALID 0x8080808080808080ull /* what memset(0x80) leaves */
 #define HV_TLB_BITS 15 /* 32768 entries per EL: 512 MB of 16 KB pages (xnu's working set overflowed 256 MB) */
 #define HV_TLB_SIZE (1u << HV_TLB_BITS)

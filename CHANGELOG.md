@@ -6,6 +6,19 @@ Every change keeps its original author in the git history.
 
 ## Unreleased
 
+### Shorter code for the guest's loads and stores
+- An access on SP with an offset copied SP to a scratch register and then added the offset; the one
+  ADD (immediate) reads SP itself (`core/translate.c`, `translate_mem`). They are 34% of the loads
+  and stores in Blender 3.6 and 39% in its libraries.
+- `HV_TLB_ADJ` is 7, not 15 (`core/cpu.h`), so it is an 8-byte access whose TLB check needs no add
+  (46-49% of them) and no longer a 16-byte one (24-28%).
+- Every block of Blender 3.6 translated on Linux: 10.27 -> 9.71 host instructions per load or store,
+  4.94 -> 4.76 per guest instruction in the hot part (3.6% fewer). Speed not measured on a device yet.
+- Checked under qemu-aarch64: 800,000 blocks of random loads and stores, plain, with `HV_GROUPS` and
+  with the old TLB layout. The 696,136 that should run left the registers and memory the same
+  instructions leave run directly; the rest were refused, as an access over a page's end or to a page
+  not mapped for it must be. Not covered: atomics, exclusives, register offsets, `LDTR`/`STTR`.
+
 ### A disk request wakes one worker, not all four
 - `virtio-blk`'s `notify` woke every sleeping worker for each kick, though the guest often has one
   or two requests out: three of them took the lock, found nothing and slept again, on cores the

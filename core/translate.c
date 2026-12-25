@@ -1180,7 +1180,10 @@ static void translate_mem(Emit *e, uint32_t insn, uint64_t pc) {
     } else if (literal) {
         put_lit(e, A, pc + op.imm);
     } else {
-        if (base_stolen) {
+        if (sp_base && op.imm && (op.mode == HV_ADDR_OFFSET || op.mode == HV_ADDR_PRE)) {
+            /* base stays 31: put_add_imm's ADD/SUB (immediate) reads SP there, so the sum takes one
+               instruction, not a copy of SP first (a third of all accesses in compiled code). */
+        } else if (base_stolen) {
             if (!live_base || role) put(e, sp_base ? ADD_SP_TO(A) : LDR_X(A, 28, slot_of(op.rn)));
             base = A;
         }
