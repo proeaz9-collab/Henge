@@ -6,6 +6,13 @@ Every change keeps its original author in the git history.
 
 ## Unreleased
 
+### An experiment: Blender 3.6 on the guest's GPU
+- `tools/guest/Blender-Metal.command` copies Blender 3.6 to the user's Applications folder, signs the
+  copy locally and opens it with Metal, telling that one process the GPU's argument buffers are tier 2
+  (macOS's paravirtual driver answers tier 1, and Blender refuses that at the door). 3.6 itself uses
+  argument buffers only for the samplers of shaders with more than 16 textures. The original app and
+  the system are not changed. Not yet seen working in a guest.
+
 ### Shorter code for the guest's loads and stores
 - An access on SP with an offset copied SP to a scratch register and then added the offset; the one
   ADD (immediate) reads SP itself (`core/translate.c`, `translate_mem`). They are 34% of the loads
