@@ -48,6 +48,7 @@ static int cursor_scale(void) {
 #include "pvg_lite.h"
 #include "scroll_trace.h"
 #include "metallib.h"
+#include "pvg_texture.h"
 
 #if !TARGET_OS_IPHONE
 #import <CoreGraphics/CoreGraphics.h>
@@ -62,7 +63,7 @@ static int cursor_scale(void) {
 - (id)newComputePipelineDescriptorWithSerializedData:(dispatch_data_t)d deserializationContext:(id)c;
 @end
 
-enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OBJ_LINEAR_TEXTURE = 8, OBJ_MAPPED_TEXTURE = 0xb };
+enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OBJ_LINEAR_TEXTURE = 8, OBJ_MAPPED_TEXTURE = 0xb, OBJ_DEPTH_STENCIL = 12 };
 
 /* What is known about a made object, so a reused ref is noticed. */
 @interface HvObject : NSObject {
@@ -84,6 +85,8 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     uint64_t tex_base, tex_stride;
     uint8_t tex_block_h;
     uint8_t *tex_layout; /* the mip table, 36 bytes each */
+    uint8_t *stencil_layout; /* and the stencil's own, for a texture of depth and stencil together */
+    uint64_t stencil_base, stencil_stride;
     BOOL guest_backed;
     uint32_t retries; /* a mapped texture made before its surface was described: tried again on later uses */
     uint8_t described[0x30]; /* a surface: the older driver's compact description it was made from */
@@ -149,6 +152,7 @@ enum { OBJ_BUFFER = 1, OBJ_TEXTURE = 2, OBJ_FUNCTION = 6, OBJ_SERIALIZED = 7, OB
     if (iosurface) CFRelease(iosurface);
     free(pages);
     free(tex_layout);
+    free(stencil_layout);
     free(surface_page_list);
 }
 @end
@@ -1220,20 +1224,25 @@ static unsigned long long archive_cap(void) {
     NSMutableData *all = [NSMutableData dataWithLength:size];
     if (hv_pvg_lite_task_read(lite, task, at, all.mutableBytes, size)) return;
     const uint8_t *d = all.bytes;
-    /* {length, page}, a layout table, {tag, size, ref}, the description. */
+    /* {length, page}, a layout for each plane, {tag, size, ref}, the description. */
+    const uint32_t planes = (o->entry[0] & 0xff) == OBJ_DEPTH_STENCIL ? 2 : 1;
+    PvgTexturePlane plane[2];
+    uint32_t at_rec = pvg_texture_planes(d, size, planes, plane);
+    if (!at_rec) { [self complain:@"texture entry too small"]; return; }
     memcpy(&o->length, d, 8);
     memcpy(&o->vpage, d + 8, 4);
-    const uint8_t *layout = d + 12;
-    o->tex_mips = *(const uint16_t *)layout & 0x3fff;
-    o->tex_slices = *(const uint16_t *)(layout + 2);
-    memcpy(&o->tex_base, layout + 4, 8);
-    memcpy(&o->tex_stride, layout + 12, 8);
-    o->tex_block_h = layout[0x15];
+    o->tex_mips = plane[0].mips, o->tex_slices = plane[0].slices;
+    o->tex_base = plane[0].base, o->tex_stride = plane[0].stride;
+    o->tex_block_h = plane[0].block_h;
     uint32_t table = o->tex_mips * 36;
-    if (12 + 0x18 + table + 12 > size) { [self complain:@"texture entry too small"]; return; }
     o->tex_layout = malloc(table);
-    memcpy(o->tex_layout, layout + 0x18, table);
-    const uint8_t *rec = layout + 0x18 + table;
+    memcpy(o->tex_layout, d + plane[0].table, table);
+    if (planes == 2) {
+        o->stencil_base = plane[1].base, o->stencil_stride = plane[1].stride;
+        o->stencil_layout = malloc(table);
+        memcpy(o->stencil_layout, d + plane[1].table, table);
+    }
+    const uint8_t *rec = d + at_rec;
     uint32_t tag = *(const uint32_t *)rec;
     MTLTextureDescriptor *t = (tag == 0x34 || tag == 0x39) ? descriptor_v2(rec + 12) : descriptor_v1(rec + 12);
     t.storageMode = MTLStorageModePrivate;
@@ -2047,6 +2056,7 @@ static uint32_t *surface_pages(HvPvgLite *lite, uint32_t list, uint64_t n) {
     switch (type) {
     case OBJ_BUFFER: [self makeBuffer:o at:at task:task]; break;
     case OBJ_TEXTURE: case 3: /* 3: macOS 13's driver, the same {length, page, layout, mips, record} entry */
+    case OBJ_DEPTH_STENCIL: /* depth and stencil in one texture: the same entry with a second layout, the stencil's */
         [self makeTexture:o at:at size:size task:task]; break;
     case OBJ_FUNCTION: o->object = [self makeFunction:at task:task]; break;
     case OBJ_SERIALIZED: o->object = [self makeSerialized:at length:size task:task]; break;
@@ -2114,25 +2124,32 @@ static BOOL has_guest_pages(HvObject *o) {
     /* Whether any image was encoded at all: a layout whose every image runs past the buffer's end would otherwise be
        reported as moved, and its caller would call an empty private texture filled (which is the rainbow again). */
     BOOL moved = NO;
-    for (uint32_t s = 0; s < o->tex_slices * faces; s++)
-        for (uint32_t m = 0; m < o->tex_mips; m++) {
-            const uint8_t *mip = o->tex_layout + m * 36;
-            uint64_t off, row;
-            uint32_t w, h, d;
-            memcpy(&off, mip, 8), memcpy(&row, mip + 0x10, 8), memcpy(&w, mip + 0x18, 4), memcpy(&h, mip + 0x1c, 4), memcpy(&d, mip + 0x20, 4);
-            uint32_t bh = o->tex_block_h ? o->tex_block_h : 1;
-            uint64_t from = o->tex_base + o->tex_stride * s + off;
-            uint64_t image = row * ((h + bh - 1) / bh);
-            if (from + image * d > o->length) continue;
-            if (!*blit) *blit = [cb blitCommandEncoder];
-            moved = YES;
-            if (down)
-                [*blit copyFromTexture:tex sourceSlice:s sourceLevel:m sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, d)
-                              toBuffer:copy destinationOffset:from destinationBytesPerRow:row destinationBytesPerImage:image];
-            else
-                [*blit copyFromBuffer:copy sourceOffset:from sourceBytesPerRow:row sourceBytesPerImage:image
-                           sourceSize:MTLSizeMake(w, h, d) toTexture:tex destinationSlice:s destinationLevel:m destinationOrigin:MTLOriginMake(0, 0, 0)];
-        }
+    /* Metal copies depth and stencil one at a time, each named by an option. */
+    for (int plane = 0; plane < (o->stencil_layout ? 2 : 1); plane++) {
+        const uint8_t *layout = plane ? o->stencil_layout : o->tex_layout;
+        uint64_t base = plane ? o->stencil_base : o->tex_base, stride = plane ? o->stencil_stride : o->tex_stride;
+        MTLBlitOption option = !o->stencil_layout ? MTLBlitOptionNone : plane ? MTLBlitOptionStencilFromDepthStencil : MTLBlitOptionDepthFromDepthStencil;
+        for (uint32_t s = 0; s < o->tex_slices * faces; s++)
+            for (uint32_t m = 0; m < o->tex_mips; m++) {
+                const uint8_t *mip = layout + m * 36;
+                uint64_t off, row;
+                uint32_t w, h, d;
+                memcpy(&off, mip, 8), memcpy(&row, mip + 0x10, 8), memcpy(&w, mip + 0x18, 4), memcpy(&h, mip + 0x1c, 4), memcpy(&d, mip + 0x20, 4);
+                uint32_t bh = o->tex_block_h ? o->tex_block_h : 1;
+                uint64_t from = base + stride * s + off;
+                uint64_t image = row * ((h + bh - 1) / bh);
+                if (from + image * d > o->length) continue;
+                if (o->stencil_layout && row < (uint64_t)w * (plane ? 1 : 4)) continue; /* rows too short for the pixels */
+                if (!*blit) *blit = [cb blitCommandEncoder];
+                moved = YES;
+                if (down)
+                    [*blit copyFromTexture:tex sourceSlice:s sourceLevel:m sourceOrigin:MTLOriginMake(0, 0, 0) sourceSize:MTLSizeMake(w, h, d)
+                                  toBuffer:copy destinationOffset:from destinationBytesPerRow:row destinationBytesPerImage:image options:option];
+                else
+                    [*blit copyFromBuffer:copy sourceOffset:from sourceBytesPerRow:row sourceBytesPerImage:image
+                               sourceSize:MTLSizeMake(w, h, d) toTexture:tex destinationSlice:s destinationLevel:m destinationOrigin:MTLOriginMake(0, 0, 0) options:option];
+            }
+    }
     if (moved && !down) o->gpu_wrote = YES;
     return moved;
 }
@@ -2898,6 +2915,14 @@ typedef struct {
             items[i] = strong[i];
         }
         [e setSamplerStates:items withRange:NSMakeRange(index, count)];
+        break;
+    }
+    case 135: { /* {count, usage}, then the resources, as in a render encoder */
+        if (r.size < 8 || (r.size - 8) / 4 < U32(0)) break;
+        for (uint32_t i = 0; i < U32(0); i++) {
+            id x = [self get:U32(8 + i * 4) task:task];
+            if (x && [x conformsToProtocol:@protocol(MTLResource)]) [e useResource:x usage:(MTLResourceUsage)U32(4)];
+        }
         break;
     }
     case 211: [e setThreadgroupMemoryLength:(NSUInteger)U64(0) atIndex:U32(8)]; break;
